@@ -18,6 +18,7 @@ agent：今天热帖是……（附带评论里在吵什么）
 - **写操作结果确认**：成功提交后立即记录审计；回读失败时提示先检查站点，避免重复提交。评论、点赞、徽章及签到的并发操作在单个 MCP 进程内排队
 - **图片和删除校验**：图片重定向逐跳检查站点地址，下载上限 20 MB；删除评论前确认目标出现在当前可见评论中且属于当前账号
 - **浏览器登录**：`noy_browser_login` 打开独立 Chrome 窗口，用户自己登录，自动抓 `NOY_SESSION` 并保存，**当前进程立刻生效**
+- **会话热刷新**：运行期间自动检测会话文件变化；Cookie 过期后用 `noyacg-mcp login` 或 `noy_browser_login` 重新登录，下一次工具调用自动使用新 cookie，**不需要重启 / 重载 MCP 客户端**
 - **24 个默认任务级工具**：覆盖「看帖」「发评论」「签到」等任务；配置可关闭部分工具或额外启用账号密码登录
 - **6 个资源**（`noy://`）：主页资料、首页榜单、最新帖、未读数、表情包代码表，可按需加载 / 缓存
 - **2 个提示词模板**：社区速览、评论起草
@@ -61,6 +62,7 @@ node dist/index.js login --timeout 120
 - 想换账号：`noy_logout` 再 `login`；想彻底作废这个 cookie：`noyacg-mcp logout --revoke`；
 - Cookie 存到 `~/.noyacg-mcp/session.json`，权限 `0600`；
 - 也可以在对话里让 agent 调 `noy_browser_login`：先 `action=open` 弹窗，登录好后 `action=wait` 保存，**不用重启 MCP**。
+- 正在运行的 MCP 进程会自动检测会话文件变化（热刷新）：用命令行 `noyacg-mcp login` 在另一个进程登录并写入文件后，下一次工具调用直接使用新 cookie，无需重载 MCP 进程；若站点返回 `status=login` 而文件已更新，会刷新后自动重试一次。
 - Linux 上如果 MCP 由后台服务启动且没有桌面环境变量，会尝试从当前用户的 systemd 会话获取显示配置；若仍无法打开窗口，请检查桌面会话及 `DISPLAY` / `WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`。
 
 > 会话文件里是明文 Cookie，等同账号凭证。别提交到 git、别随手发给别人。
@@ -90,7 +92,7 @@ node dist/index.js login --timeout 120
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `NOY_SESSION` | — | 站点 Cookie 的值（也可以粘贴整段 `NOY_SESSION=xxx`）；**优先级最高** |
+| `NOY_SESSION` | — | 站点 Cookie 的值（也可以粘贴整段 `NOY_SESSION=xxx`）；**优先级最高**，但它是静态值、不会热刷新（重新登录后需改配置并重启，推荐改用会话文件或浏览器登录） |
 | `NOY_SESSION_FILE` | `~/.noyacg-mcp/session.json` | 本地会话文件路径 |
 | `NOY_BROWSER` | 自动探测 | 指定浏览器通道：`chrome` / `msedge` / `chromium` |
 | `NOY_BROWSER_PROFILE` | `~/.noyacg-mcp/browser` | 浏览器登录用的独立 profile 目录 |

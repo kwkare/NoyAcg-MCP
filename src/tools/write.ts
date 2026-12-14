@@ -759,6 +759,9 @@ export function registerWriteTools(server: McpServer, ctx: ToolContext): void {
         run(async () => {
           const cookie = await client.login(email, password);
           client.cfg.session = cookie;
+          // 仅内存登录（不落盘）：热刷新不能用旧的会话文件覆盖它
+          client.cfg.sessionSource = "login";
+          client.cfg.sessionMeta = undefined;
           await audit(cfg, { tool: "noy_login", args: { email }, ok: true, result: { phase: "submitted" } });
           let info: Record<string, any>;
           try { info = (await client.userinfo()).userinfo ?? {}; }

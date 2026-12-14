@@ -24,8 +24,8 @@ export interface Config {
   allowPasswordLogin: boolean;
   /** 本地会话文件（浏览器登录后写这里） */
   sessionFile: string;
-  /** 当前 session 从哪来：环境变量 / 本地文件 */
-  sessionSource: "env" | "file" | null;
+  /** 当前 session 从哪来：环境变量 / 本地文件 / 账号密码登录（仅内存） */
+  sessionSource: "env" | "file" | "login" | null;
   /** 从本地文件读到时的元信息（uid / username / savedAt） */
   sessionMeta?: { uid?: number; username?: string; savedAt?: string };
   /** 浏览器登录用的独立 profile 目录 */
@@ -71,6 +71,7 @@ export function normalizeSession(raw: string | undefined): string | null {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const home = join(homedir(), ".noyacg-mcp");
+  const session = normalizeSession(env.NOY_SESSION);
   const defaultAudit = join(home, "audit.jsonl");
   const auditSetting = env.NOY_AUDIT_LOG;
   const auditLog =
@@ -83,7 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     baseUrl: stripSlash(env.NOY_BASE_URL?.trim() || "https://noymanga.com"),
     bucketUrl: stripSlash(env.NOY_BUCKET_URL?.trim() || "https://bucket.noymanga.com"),
-    session: normalizeSession(env.NOY_SESSION),
+    session,
     defaultAdult: bool(env.NOY_ALLOW_ADULT, false),
     timeoutMs: num(env.NOY_TIMEOUT_MS, 30_000),
     uploadTimeoutMs: num(env.NOY_UPLOAD_TIMEOUT_MS, 120_000),
@@ -92,7 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     readonly: bool(env.NOY_READONLY, false),
     allowPasswordLogin: bool(env.NOY_ALLOW_PASSWORD_LOGIN, false),
     sessionFile: env.NOY_SESSION_FILE?.trim() || join(home, "session.json"),
-    sessionSource: env.NOY_SESSION?.trim() ? "env" : null,
+    sessionSource: session ? "env" : null,
     browserProfile: env.NOY_BROWSER_PROFILE?.trim() || join(home, "browser"),
     browserChannel: env.NOY_BROWSER?.trim() || undefined,
     browserHeadless: bool(env.NOY_BROWSER_HEADLESS, false),

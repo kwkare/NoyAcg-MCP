@@ -1,5 +1,6 @@
 import { NoyApiError, NoyAuthError, NoyError } from "./errors.js";
 import type { Config } from "./config.js";
+import { refreshStoredSession } from "./session.js";
 import { VERSION } from "./version.js";
 
 export type FormValue = string | number | boolean | null | undefined;
@@ -168,6 +169,29 @@ export class NoyClient {
     throw new NoyApiError(`接口返回 status=${status}：${path}`, status, payload);
   }
 
+  /**
+   * 带登录态的请求包装：
+   * - 发送前热刷新会话文件（其他进程重新登录后，本次调用直接用新 cookie）；
+   * - 若站点返回 status=login 且会话文件已经更新，用新 cookie 自动重试一次
+   *   （login 表示未登录、请求未执行，重试安全）。
+   */
+  private async withSession<T>(send: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await refreshStoredSession(this.cfg).catch(() => false);
+      try {
+        return await send();
+      } catch (err) {
+        if (attempt === 0 && err instanceof NoyAuthError) {
+          const previous = this.cfg.session;
+          const refreshed = await refreshStoredSession(this.cfg).catch(() => false);
+          if (refreshed && this.cfg.session && this.cfg.session !== previous) continue;
+        }
+        throw err;
+      }
+    }
+    throw new NoyAuthError();
+  }
+
   /** 发一个表单请求并校验业务状态 */
   async post<T = Json>(path: string, form: FormBody = {}, opts: RequestOptions = {}): Promise<T> {
     const body = new URLSearchParams();
@@ -175,25 +199,29 @@ export class NoyClient {
       if (value !== undefined && value !== null) body.set(key, String(value));
     }
     const url = path.startsWith("http") ? path : `${this.cfg.baseUrl}${path}`;
-    const res = await this.request(
-      url,
-      { method: "POST", headers: this.headers(this.adult(opts.adult), true), body: body.toString() },
-      opts,
-    );
-    const payload = await this.parse<T>(res, path);
-    this.raiseForStatus(payload, path);
-    return payload;
+    return this.withSession(async () => {
+      const res = await this.request(
+        url,
+        { method: "POST", headers: this.headers(this.adult(opts.adult), true), body: body.toString() },
+        opts,
+      );
+      const payload = await this.parse<T>(res, path);
+      this.raiseForStatus(payload, path);
+      return payload;
+    });
   }
 
   /** 发 GET 请求（书籍详情 / 评论是 GET，这点和社区接口不同） */
   async get<T = Json>(path: string, opts: RequestOptions = {}): Promise<T> {
     const url = path.startsWith("http") ? path : `${this.cfg.baseUrl}${path}`;
-    const headers = this.headers(this.adult(opts.adult), true);
-    delete headers["content-type"];
-    const res = await this.request(url, { method: "GET", headers }, opts);
-    const payload = await this.parse<T>(res, path);
-    this.raiseForStatus(payload, path);
-    return payload;
+    return this.withSession(async () => {
+      const headers = this.headers(this.adult(opts.adult), true);
+      delete headers["content-type"];
+      const res = await this.request(url, { method: "GET", headers }, opts);
+      const payload = await this.parse<T>(res, path);
+      this.raiseForStatus(payload, path);
+      return payload;
+    });
   }
 
   /** 用一个已吊销风险的 cookie 换新 cookie；仅在 NOY_ALLOW_PASSWORD_LOGIN=true 时由工具调用 */
