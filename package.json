@@ -1,6 +1,6 @@
 {
   "name": "noyacg-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "noymanga.com 的 MCP server：给 AI agent 用的社区 / 图床 / 签到 / 徽章工具（浏览器登录自动抓 Cookie）",
   "type": "module",
   "main": "dist/index.js",
