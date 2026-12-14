@@ -97,6 +97,26 @@ export function commentLine(comment: Record<string, any>, index?: number): strin
   return `${head.join(" ")}\n   ${prefix}${clip(String(comment.content ?? ""), 400)}`;
 }
 
+function pointsText(units: number): string {
+  const value = Number(units ?? 0) / 100;
+  return `${value > 0 ? "+" : ""}${value.toFixed(2)}`;
+}
+
+function streamLine(stream: Record<string, any>, index: number): string {
+  return [
+    `${index}. sid ${stream.sid} 《${clip(String(stream.name ?? "?"), 40)}》`,
+    `${stream.count ?? "?"} 集`,
+    stream.f ? "已收藏" : null,
+    `${stream.views ?? 0} 播放`,
+    `${stream.favorites ?? 0} 收藏`,
+    stream.up_time ? `更新 ${fmtTime(stream.up_time)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+const PERIOD_LABEL: Record<string, string> = { day: "日榜", week: "週榜", moon: "月榜" };
+
 export function registerReadTools(server: McpServer, ctx: ToolContext): void {
   const { client, cfg } = ctx;
 
@@ -669,6 +689,443 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
           ),
         ];
         if (wearing.size === 0) lines.push("", "（当前没有佩戴任何徽章）");
+        return lines.join("\n");
+      }),
+  );
+
+  // ------------------------------------------------------------------ 收藏
+
+  server.registerTool(
+    "noy_list_favorites",
+    {
+      title: "收藏列表",
+      description:
+        "列出当前账号的收藏。class 为空串 = 全部，default = 未分类，自定义分类用 noy_list_favorite_classes 返回的 id，stream = 動畫收藏。" +
+        "可用 filter 按关键词筛选，返回 count 为当前筛选下总数。增删调用 noy_favorite_book，移动分类用 noy_move_favorites。",
+      inputSchema: {
+        class: z.string().default("").describe('分类："" 全部 / "default" 未分类 / "stream" 動畫收藏 / 自定义分类 id'),
+        page: pageParam,
+        filter: z.string().default("").describe("关键词筛选"),
+        adult: adultParam,
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ class: cls, page, filter, adult }) =>
+      run(async () => {
+        const pageNo = page ?? 1;
+        if (cls === "stream") {
+          const payload = await client.favoritesStream(pageNo, 1, adult);
+          const items: Record<string, any>[] = payload.data ?? [];
+          const total = Number(payload.count ?? items.length);
+          const lines = [`🎬 動畫收藏 · 第 ${pageNo} 页 · 本页 ${items.length} 部 · 总数 ${total}`, ""];
+          if (!items.length) lines.push("（还没有收藏任何動畫）");
+          for (const [i, item] of items.entries()) lines.push(streamLine(item, i + 1));
+          if (total > pageNo * 20) lines.push("", `下一页：noy_list_favorites(class="stream", page=${pageNo + 1})`);
+          return lines.join("\n");
+        }
+        const payload = await client.favorites({ page: pageNo, class: cls, filter, adult });
+        const books: Record<string, any>[] = payload.data ?? [];
+        const total = Number(payload.count ?? books.length);
+        const label = cls === "" || cls === "all" ? "全部" : cls === "default" ? "未分类" : `分类 ${cls}`;
+        const lines = [`⭐ 收藏（${label}）· 第 ${pageNo} 页 · 本页 ${books.length} 部 · 总数 ${total}`, ""];
+        if (!books.length) lines.push("（没有收藏）");
+        for (const [i, book] of books.entries()) lines.push(bookLine(book, i + 1));
+        if (filter) lines.push("", `已按关键词「${filter}」筛选`);
+        if (total > pageNo * 20) lines.push("", `还有更多，下一页：noy_list_favorites(class="${cls}", page=${pageNo + 1})`);
+        lines.push("", "下一步：增删收藏用 noy_favorite_book；查看分类用 noy_list_favorite_classes。");
+        return lines.join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "noy_list_favorite_classes",
+    {
+      title: "收藏分类列表",
+      description:
+        "列出当前账号的收藏分类（只返回自定义分类；全部 / 未分类 / 動畫是内置伪分类，不在返回里）。" +
+        "用 noy_manage_favorite_class 增删改分类，用 noy_move_favorites 把收藏移到分类。",
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async () =>
+      run(async () => {
+        const payload = await client.favoriteClasses();
+        const classes: Record<string, any>[] = payload.data ?? [];
+        const lines = [`🗂 收藏分类 ${classes.length} 个（内置：all 全部 / default 未分类 / stream 動畫）`, ""];
+        if (!classes.length) lines.push("（还没有自定义分类）");
+        for (const [i, item] of classes.entries()) lines.push(`${i + 1}. ${item.name}（id=${item.id}）`);
+        return lines.join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "noy_favorite_updates",
+    {
+      title: "查收藏章节更新",
+      description: "批量查询书籍是否有新章节更新（1~20 个 Bid，对应 /api/v4/favorites/chapter_updates，JSON 请求体）。",
+      inputSchema: {
+        bids: z.array(z.coerce.number().int().positive()).min(1).max(20).describe("1~20 个书籍 Bid"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ bids }) =>
+      run(async () => {
+        const payload = await client.favoriteChapterUpdates(bids);
+        const data: Record<string, any>[] = payload.data ?? [];
+        const lines = [`🔔 查询 ${bids.length} 部收藏的章节更新：`, ""];
+        for (const item of data) lines.push(`- Bid ${item.bid}：${item.has_update ? "🆕 有更新" : "无更新"}`);
+        if (!data.length) lines.push("（没有返回更新状态）");
+        return lines.join("\n");
+      }),
+  );
+
+  // ------------------------------------------------------------------ 推送 / 阅读 / 历史
+
+  server.registerTool(
+    "noy_list_push",
+    {
+      title: "推送 / 更新列表",
+      description: "读取收藏作品的更新推送列表（all 全部 / unread 未读）。标记已读用 noy_mark_push_read(comic_id)。",
+      inputSchema: {
+        kind: z.enum(["all", "unread"]).default("all").describe("all 全部 / unread 未读"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ kind }) =>
+      run(async () => {
+        const payload = await client.pushList(kind);
+        const items: Record<string, any>[] = payload.data ?? [];
+        const lines = [`📬 推送列表（${kind === "unread" ? "未读" : "全部"}）· ${items.length} 条`, ""];
+        if (!items.length) lines.push("（当前没有推送 / 更新提醒）");
+        for (const item of items) {
+          lines.push(
+            `- Bid ${item.bid} 《${clip(String(item.name ?? "?"), 40)}》 · update_id ${item.update_id ?? "?"} · ${fmtTime(item.create_time)}`,
+          );
+        }
+        return lines.join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "noy_reading_progress",
+    {
+      title: "读取云端阅读进度",
+      description: "读取某本书在服务端的云端阅读进度（无进度时 has_data=false）。上传进度用 noy_sync_reading。",
+      inputSchema: {
+        bid: z.coerce.number().int().positive().describe("书籍 ID（Bid）"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ bid }) =>
+      run(async () => {
+        const payload = await client.readingProgress(bid);
+        if (!payload.has_data || !payload.data) {
+          return `📖 Bid ${bid}：云端没有阅读进度（has_data=false）${payload.msg ? ` · ${payload.msg}` : ""}${payload.sync_time ? ` · 服务端时间 ${fmtTime(payload.sync_time)}` : ""}`;
+        }
+        const data: Record<string, any> = payload.data;
+        return `📖 Bid ${bid} 的云端阅读进度：chapter_id=${data.chapter_id ?? "?"} · 更新于 ${fmtTime(data.updated_at)}`;
+      }),
+  );
+
+  server.registerTool(
+    "noy_list_history",
+    {
+      title: "浏览历史",
+      description: "分页读取浏览历史（start 是偏移量，第一页传 0；每页 20 条，返回不足 20 条表示到底）。清空历史用 noy_clear_history。",
+      inputSchema: {
+        start: z.coerce.number().int().min(0).default(0).describe("偏移量（已加载条数），第一页传 0"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ start }) =>
+      run(async () => {
+        const payload = await client.history(start);
+        const books: Record<string, any>[] = payload.data ?? [];
+        const lines = [`🕘 浏览历史（偏移 ${start}）· 本页 ${books.length} 条${books.length < 20 ? " · 已到底" : ""}`, ""];
+        if (!books.length) lines.push("（没有浏览记录）");
+        for (const [i, book] of books.entries()) lines.push(bookLine(book, i + 1));
+        if (books.length >= 20) lines.push("", `下一页：noy_list_history(start=${start + books.length})`);
+        lines.push("", "清空全部历史用 noy_clear_history(confirm=true)（不可恢复）。");
+        return lines.join("\n");
+      }),
+  );
+
+  // ------------------------------------------------------------------ 积分 / 商店
+
+  server.registerTool(
+    "noy_list_point_records",
+    {
+      title: "积分流水",
+      description: "分页读取积分记录（每页 40 条，没有 count/over，返回不足 40 条表示到底）。value 单位是 1/100 积分，工具会换算成 +1.00 / -1.00 展示。",
+      inputSchema: { page: pageParam },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ page }) =>
+      run(async () => {
+        const pageNo = page ?? 1;
+        const payload = await client.pointRecords(pageNo);
+        const records: Record<string, any>[] = payload.data ?? [];
+        const lines = [`🧾 积分流水 · 第 ${pageNo} 页 · 本页 ${records.length} 条${records.length < 40 ? " · 已到底" : ""}`, ""];
+        if (!records.length) lines.push("（还没有积分记录）");
+        for (const record of records) {
+          lines.push(
+            `- ${fmtTime(record.time)} · ${pointsText(Number(record.value ?? 0))} · ${record.comment ?? "—"}（记录 #${record.id}）`,
+          );
+        }
+        if (records.length >= 40) lines.push("", `下一页：noy_list_point_records(page=${pageNo + 1})`);
+        return lines.join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "noy_list_store_items",
+    {
+      title: "积分商店商品",
+      description:
+        "列出积分商店商品（每页约 40 条）。price 单位是 1/100 积分，工具换算成积分显示；amount=-1 表示不限量，>=0 表示剩余库存。" +
+        "还会显示已拥有的流媒体到期时间和额外注册名额数量。购买用 noy_buy_store_item(id, confirm=true)。",
+      inputSchema: { page: pageParam },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ page }) =>
+      run(async () => {
+        const pageNo = page ?? 1;
+        const payload = await client.storeList(pageNo);
+        const items: Record<string, any>[] = payload.data ?? [];
+        const time: Record<string, any> = payload.time ?? {};
+        const lines = [`🛒 积分商店 · 第 ${pageNo} 页 · 本页 ${items.length} 件 · 共 ${payload.len ?? "?"} 件`, ""];
+        if (!items.length) lines.push("（没有更多商品）");
+        for (const item of items) {
+          const price = (Number(item.price ?? 0) / 100).toFixed(2);
+          const amount = Number(item.amount);
+          const stock = amount < 0 ? "不限量" : `剩余 ${amount}`;
+          lines.push(`- #${item.id} ${item.name} · 价格 ${price} 积分 · ${stock}`);
+          if (item.des) lines.push(`  ${clip(String(item.des), 120)}`);
+          if (item.id === 1 && Number(time["1"] ?? 0) > 0) lines.push(`  ✅ 已拥有流媒体权限，到期 ${fmtTime(time["1"])}`);
+          if (item.id === 2 && Number(time["2"] ?? 0) > 0) lines.push(`  已拥有额外注册名额：${time["2"]}`);
+        }
+        if (Array.isArray(payload.buy) && payload.buy.length) lines.push("", `buy 列表：${payload.buy.join(", ")}`);
+        lines.push("", "购买用 noy_buy_store_item(id=..., confirm=true)；价格单位 1/100 积分（工具已换算成积分）。");
+        return lines.join("\n");
+      }),
+  );
+
+  // ------------------------------------------------------------------ 搜索 / 分类 / 榜单
+
+  server.registerTool(
+    "noy_search_books",
+    {
+      title: "搜索书籍 / 動畫",
+      description:
+        "搜索漫画书籍与動畫（/api/v4/search/fetch），不搜社区帖子（搜帖子用 noy_search_posts）。" +
+        "mode=default 综合 / tag 标签（支持空格分隔多个标签）/ author 作者；sort=default/views/favorites/rating；" +
+        "type=all/book/stream；finished=all/true(已完结)/false(连载中)。",
+      inputSchema: {
+        query: z.string().min(1).describe("搜索关键词"),
+        mode: z.enum(["default", "tag", "author"]).default("default"),
+        sort: z.enum(["default", "views", "favorites", "rating"]).default("default"),
+        type: z.enum(["all", "book", "stream"]).default("all"),
+        finished: z.enum(["all", "true", "false"]).default("all"),
+        page: pageParam,
+        adult: adultParam,
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ query, mode, sort, type, finished, page, adult }) =>
+      run(async () => {
+        const pageNo = page ?? 1;
+        const payload = await client.searchBooks({ value: query, mode, sort, type, finished, page: pageNo, adult });
+        const items: Record<string, any>[] = payload.data ?? [];
+        const total = Number(payload.count ?? items.length);
+        const lines = [
+          `🔍 搜索「${query}」（mode=${mode} sort=${sort} type=${type} finished=${finished}）· 第 ${pageNo} 页 · 本页 ${items.length} 条 · 共 ${total} 条`,
+          "",
+        ];
+        if (!items.length) lines.push("（没有找到相关内容）");
+        for (const [i, item] of items.entries()) {
+          const idLabel = item.source === "stream" ? `動畫 sid ${Math.abs(Number(item.id))}` : `Bid ${item.id}`;
+          const tags = Array.isArray(item.tags) ? item.tags.join("/") : "";
+          lines.push(
+            `${i + 1}. ${idLabel} 《${clip(String(item.name ?? "?"), 40)}》 · ${item.author || "—"} · ${tags || "无标签"} · ${item.views ?? 0} 浏览 · ${item.favorites ?? 0} 收藏${item.adult === 1 ? " · R18" : ""}`,
+          );
+        }
+        if (total > pageNo * 20) lines.push("", `下一页：noy_search_books(query="${query}", mode="${mode}", page=${pageNo + 1})`);
+        return lines.join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "noy_list_tags",
+    {
+      title: "分类标签列表",
+      description: "列出首页/分类页的标签卡片（/api/bigtaglist）。按标签找书用 noy_search_books(query=标签词, mode=\"tag\")。",
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async () =>
+      run(async () => {
+        const payload = await client.bigTagList();
+        const tags: Record<string, any>[] = payload.data ?? [];
+        const lines = [`🏷 分类标签 ${tags.length} 个`, ""];
+        if (!tags.length) lines.push("（没有分类数据）");
+        for (const tag of tags) {
+          const search = Array.isArray(tag.search) && tag.search.length ? ` → 搜索词：${tag.search.join(" ")}` : "";
+          lines.push(`- ${tag.tag}${search}${tag.cover ? ` · 封面 Bid ${tag.cover}` : ""}`);
+        }
+        lines.push("", '按标签看内容：noy_search_books(query="标签词", mode="tag")。');
+        return lines.join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "noy_browse_books",
+    {
+      title: "最新 / 榜单 / 推荐书籍",
+      description:
+        "浏览书籍列表或排行榜。view=latest 最新书籍（配合 sort=new/views/favorites/rating 与 finished=all/true/false）；" +
+        "read_rank 阅读榜 / fav_rank 收藏榜（period=day/week/moon）；proportion 高质榜；recommend 收藏推荐；random 随机 20 本。",
+      inputSchema: {
+        view: z.enum(["latest", "read_rank", "fav_rank", "proportion", "recommend", "random"]).default("latest"),
+        sort: z.enum(["new", "views", "favorites", "rating"]).default("new").describe("仅 view=latest 使用"),
+        finished: z.enum(["all", "true", "false"]).default("all").describe("仅 view=latest 使用；true=已完结 false=连载中"),
+        period: z.enum(["day", "week", "moon"]).default("day").describe("仅榜单使用；moon 是月榜（不是 month）"),
+        page: pageParam,
+        adult: adultParam,
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ view, sort, finished, period, page, adult }) =>
+      run(async () => {
+        const pageNo = page ?? 1;
+        let label = "";
+        let books: Record<string, any>[] = [];
+        let total: number | null = null;
+        let paging = true;
+        if (view === "latest") {
+          label = `最新 / 书籍列表（sort=${sort}${finished === "all" ? "" : ` finished=${finished}`}）`;
+          const payload = await client.bookList(pageNo, sort, finished === "all" ? "" : finished, adult);
+          books = payload.info ?? [];
+          total = Number(payload.len ?? books.length);
+        } else if (view === "random") {
+          label = "随机推荐";
+          const payload = await client.randomBooks(adult);
+          books = payload.data ?? [];
+          paging = false;
+        } else if (view === "read_rank") {
+          label = `阅读排行榜（${PERIOD_LABEL[period]}）`;
+          const payload = await client.readLeaderboard(pageNo, period, adult);
+          books = payload.info ?? [];
+          total = Number(payload.len ?? books.length);
+        } else if (view === "fav_rank") {
+          label = `收藏排行榜（${PERIOD_LABEL[period]}）`;
+          const payload = await client.favLeaderboard(pageNo, period, adult);
+          books = payload.info ?? [];
+          total = Number(payload.len ?? books.length);
+        } else if (view === "proportion") {
+          label = "高质排行榜";
+          const payload = await client.proportion(pageNo, adult);
+          books = payload.info ?? [];
+          total = Number(payload.len ?? books.length);
+        } else {
+          label = "收藏推荐";
+          const payload = await client.favoritesRecommend(pageNo, adult);
+          books = payload.info ?? [];
+          total = Number(payload.len ?? books.length);
+        }
+        const lines = [`📚 ${label} · 第 ${pageNo} 页 · 本页 ${books.length} 部${total !== null ? ` · len ${total}` : ""}`, ""];
+        if (!books.length) lines.push("（没有内容）");
+        for (const [i, book] of books.entries()) lines.push(bookLine(book, i + 1));
+        if (paging && total !== null && total > pageNo * 20) {
+          lines.push("", `下一页：noy_browse_books(view="${view}", page=${pageNo + 1})`);
+        }
+        return lines.join("\n");
+      }),
+  );
+
+  // ------------------------------------------------------------------ 動畫
+
+  server.registerTool(
+    "noy_list_streams",
+    {
+      title: "動畫 / 流媒體列表",
+      description: "列出動畫（/api/v3/stream_list）。需要流媒体观看权限；无权限时接口返回 noAccess，工具会提示去积分商店兑换。",
+      inputSchema: { page: pageParam, adult: adultParam },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ page, adult }) =>
+      run(async () => {
+        const pageNo = page ?? 1;
+        let payload: Record<string, any>;
+        try {
+          payload = await client.streamList(pageNo, 1, adult);
+        } catch (err) {
+          if (err instanceof NoyApiError && err.status === "noAccess") {
+            return "🔒 当前账号没有流媒体观看权限（status=noAccess）。可以在积分商店兑换：先 noy_list_store_items 看商品，再 noy_buy_store_item(id, confirm=true)。";
+          }
+          throw err;
+        }
+        const items: Record<string, any>[] = payload.data ?? [];
+        const total = Number(payload.len ?? items.length);
+        const lines = [`📺 動畫列表 · 第 ${pageNo} 页 · 本页 ${items.length} 部 · 总数 ${total}`, ""];
+        if (!items.length) lines.push("（没有動畫）");
+        for (const [i, item] of items.entries()) lines.push(streamLine(item, i + 1));
+        if (total > pageNo * 20) lines.push("", `下一页：noy_list_streams(page=${pageNo + 1})`);
+        lines.push("", "看详情用 noy_stream_detail(sid=...)。");
+        return lines.join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "noy_stream_detail",
+    {
+      title: "動畫详情 / 播放 hash",
+      description:
+        "读取動畫详情（/api/v3/stream_info）；传 hash_page 时额外获取该集的播放 hash（/api/v3/get_stream_hash）。" +
+        "需要流媒体观看权限。切换收藏用 noy_toggle_stream_favorite(sid)。",
+      inputSchema: {
+        sid: z.coerce.number().int().positive().describe("動畫 ID（sid）"),
+        version: z.coerce.number().int().min(0).optional().describe("可选版本号（来自上次详情）"),
+        hash_page: z.coerce.number().int().positive().optional().describe("若传则附带该集的播放 hash"),
+        adult: adultParam,
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ sid, version, hash_page, adult }) =>
+      run(async () => {
+        let payload: Record<string, any>;
+        try {
+          payload = await client.streamInfo(sid, version, adult);
+        } catch (err) {
+          if (err instanceof NoyApiError && err.status === "noAccess") {
+            return "🔒 当前账号没有流媒体观看权限（status=noAccess）。可以在积分商店兑换：先 noy_list_store_items 看商品，再 noy_buy_store_item(id, confirm=true)。";
+          }
+          throw err;
+        }
+        const info: Record<string, any> = payload.data ?? {};
+        const lines = [
+          `📺 sid ${info.sid ?? sid} 《${info.name ?? "?"}》 · ${info.count ?? "?"} 集 · version ${info.version ?? "?"}${info.f ? " · 已收藏" : ""}`,
+          `播放 ${info.views ?? 0} · 收藏 ${info.favorites ?? 0}${info.up_time ? ` · 更新 ${fmtTime(info.up_time)}` : ""}`,
+        ];
+        if (info.tags) lines.push(`标签 ${info.tags}`);
+        if (info.des) lines.push("", `简介：${clip(String(info.des), 300)}`);
+        const series: Record<string, any>[] = Array.isArray(info.series) ? info.series : [];
+        if (series.length) {
+          lines.push("", `系列 / 集列表 ${series.length} 项：`);
+          for (const item of series.slice(0, 12)) {
+            lines.push(`- id ${item.id} sid ${item.sid} · sort ${item.sort ?? "?"} · ${item.path ?? "—"} · ${fmtTime(item.created_at)}`);
+          }
+          if (series.length > 12) lines.push(`…还有 ${series.length - 12} 项`);
+        }
+        if (info.domain) lines.push("", `媒体域名：${info.domain}`);
+        if (hash_page !== undefined) {
+          try {
+            const hashed = await client.streamHash(sid, hash_page, adult);
+            lines.push("", `播放 hash（page=${hash_page}）：${hashed.hash ?? "—"}`);
+          } catch (err) {
+            if (err instanceof NoyApiError && err.status === "noAccess") lines.push("", "播放 hash：当前没有流媒体权限（noAccess）");
+            else throw err;
+          }
+        } else {
+          lines.push("", `要取某集播放 hash：noy_stream_detail(sid=${info.sid ?? sid}, hash_page=1)；收藏切换用 noy_toggle_stream_favorite(sid=...)。`);
+        }
         return lines.join("\n");
       }),
   );

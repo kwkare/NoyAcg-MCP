@@ -19,7 +19,8 @@ agent：今天热帖是……（附带评论里在吵什么）
 - **图片和删除校验**：图片重定向逐跳检查站点地址，下载上限 20 MB；删除评论前确认目标出现在当前可见评论中且属于当前账号
 - **浏览器登录**：`noy_browser_login` 打开独立 Chrome 窗口，用户自己登录，自动抓 `NOY_SESSION` 并保存，**当前进程立刻生效**
 - **会话热刷新**：运行期间自动检测会话文件变化；Cookie 过期后用 `noyacg-mcp login` 或 `noy_browser_login` 重新登录，下一次工具调用自动使用新 cookie，**不需要重启 / 重载 MCP 客户端**
-- **24 个默认任务级工具**：覆盖「看帖」「发评论」「签到」等任务；配置可关闭部分工具或额外启用账号密码登录
+- **46 个默认任务级工具**：覆盖「看帖」「发评论」「签到」「收藏 / 分类」「搜索 / 分类 / 榜单」「動畫」「阅读进度 / 历史」「积分流水 / 积分商店」「推送」等任务；配置可关闭部分工具或额外启用账号密码登录
+- **寫操作护栏**：批量删收藏、删除收藏分类、清空历史、购买积分商店物品（会扣积分）都要求 `confirm=true`；收藏 / 動畫收藏切换会先读状态再写并回读确认
 - **6 个资源**（`noy://`）：主页资料、首页榜单、最新帖、未读数、表情包代码表，可按需加载 / 缓存
 - **2 个提示词模板**：社区速览、评论起草
 - **写操作直接执行 + 审计日志**：成功提交写操作后尽力追加 JSONL，记录提交及回读结果；日志写入失败会输出到 stderr
@@ -127,6 +128,19 @@ node dist/index.js login --timeout 120
 | `noy_inbox` | 未读数 / 书籍评论回覆 / 社區回覆 / 系統訊息 | `kind`、`page`、`limit` |
 | `noy_signin_status` | 今天签没签、连续天数 | — |
 | `noy_list_badges` | 徽章全集 + 佩戴状态（真实 ID 在这里） | — |
+| `noy_list_favorites` | 收藏列表（书籍 / 動畫；支持分类与关键词） | `class`、`page`、`filter` |
+| `noy_list_favorite_classes` | 收藏分类列表（自定义分类） | — |
+| `noy_favorite_updates` | 批量查询收藏章节更新 | `bids`（1~20） |
+| `noy_list_push` | 更新推送列表 / 未读 | `kind=all\|unread` |
+| `noy_reading_progress` | 云端阅读进度 | `bid` |
+| `noy_list_history` | 浏览历史分页 | `start` |
+| `noy_list_point_records` | 积分流水（每页 40 条，value 单位 1/100） | `page` |
+| `noy_list_store_items` | 积分商店商品 / 价格 / 库存 / 已拥有权限 | `page` |
+| `noy_search_books` | 搜索书籍 / 動畫（综合 / 标签 / 作者） | `query`、`mode`、`sort`、`type`、`finished`、`page` |
+| `noy_list_tags` | 分类标签 | — |
+| `noy_browse_books` | 最新 / 阅读榜 / 收藏榜 / 高质榜 / 收藏推荐 / 随机 | `view`、`period`、`sort`、`finished`、`page` |
+| `noy_list_streams` | 動畫 / 流媒體列表 | `page` |
+| `noy_stream_detail` | 動畫详情 + 可选播放 hash | `sid`、`version`、`hash_page` |
 
 ### 登录
 
@@ -150,6 +164,15 @@ node dist/index.js login --timeout 120
 | `noy_set_profile_image` | 设置头像 / 主页背景图 | 走 `upload_avatar` / `upload_bg`；**覆盖**旧图，会返回旧地址便于回滚 |
 | `noy_delete_post` | 删除自己的帖子 | `remove_content(item=community)`；必须 `confirm=true`；服务端不校验 id，结果以回读为准 |
 | `noy_delete_comment` | 删除自己的评论 | 必须 `confirm=true`，且目标须出现在当前可见评论或回复预览中并属于当前账号 |
+| `noy_favorite_book` | 收藏 / 取消收藏书籍 | `bid`、`action=add\|remove\|toggle`、`class_id`；会回读 `Book.F` |
+| `noy_move_favorites` | 批量移动收藏分类 | `book_ids`（1~20）、`class`（分类 id 或 `default`） |
+| `noy_remove_favorites` | 批量删除收藏 | 必须 `confirm=true`；逐本回读确认 |
+| `noy_manage_favorite_class` | 新增 / 编辑 / 删除收藏分类 | 删除需 `confirm=true`；新增不返回 id |
+| `noy_toggle_stream_favorite` | 收藏 / 取消收藏動畫 | `sid`；需流媒体权限；先读后写 + 回读 |
+| `noy_sync_reading` | 上传阅读进度 | `bid`、`chapter_id` |
+| `noy_clear_history` | 清空浏览历史 | 必须 `confirm=true`；清空后回读 |
+| `noy_buy_store_item` | 购买积分商店物品（**会真实扣积分**） | 必须 `confirm=true`；未确认时先显示商品与价格（price 单位为 1/100 积分） |
+| `noy_mark_push_read` | 标记某作品推送已读 | `comic_id` |
 
 文字长度按 UTF-16 代码单元计算，空格、换行和表情代码都计入；例如一般 emoji 占两个代码单元。编辑帖子时同样检查标题和正文。已上传的图片引用无法在本地检查原文件大小。
 
@@ -174,7 +197,8 @@ node dist/index.js login --timeout 120
 **这个 MCP 会真的操作你的账号。** 设计上的护栏：
 
 - **Cookie 只存在本地**：`~/.noyacg-mcp/session.json`（0600）与独立浏览器 profile；登录过程不经过第三方，密码直接输在 noymanga 的页面上
-- **写操作会产生真实效果**：删除工具要求 `confirm=true`；写请求成功提交后尽力写入审计日志，日志失败时输出到 stderr。敏感字段会打码，审计也可能包含帖子、评论正文
+- **写操作会产生真实效果**：删除帖子/评论、批量删收藏、删除收藏分类、清空历史、购买积分商店物品要求 `confirm=true`；写请求成功提交后尽力写入审计日志，日志失败时输出到 stderr。敏感字段会打码，审计也可能包含帖子、评论正文
+- **积分商店会真的扣积分**：`noy_buy_store_item` 未确认前只显示价格与余额提示，确认后才调用 `buy_store`；`price` 单位是 1/100 积分（例如 1500 = 15.00 积分），购买不可逆
 - `NOY_READONLY=true` 会关闭社区、图床和账号密码登录等写工具；`noy_browser_login` 和 `noy_logout` 仍然注册，后者的 `revoke=true` 可吊销服务端会话
 - `noy_like_post` / `noy_set_badge` 都是「先读当前状态 → 需要才调」，避免重复调用把自己翻转回去；同一 MCP 进程内按目标串行，其他进程或设备不受此锁约束
 - 删除评论时，仅能删除在当前详情页的评论或回复预览中确认属于当前账号的目标；未显示的评论无法通过当前删除工具确认归属，因此不会执行删除
@@ -202,7 +226,7 @@ node dist/index.js status   # 检查真实登录态
 测试与检查分四层：
 
 1. `test/client.test.mjs` + `test/retry.test.mjs`：HTTP 客户端、重试、响应错误及图片下载边界
-2. `test/tools.test.mjs` + `test/mock-site.mjs`：**完整 MCP 协议**跑全部工具，含发帖 / 评论 / 点赞 / 签到 / 徽章等写流程（对假站点，不会产生真实内容）
+2. `test/tools.test.mjs` + `test/extended.test.mjs` + `test/mock-site.mjs`：**完整 MCP 协议**跑全部工具，含发帖 / 评论 / 点赞 / 签到 / 徽章 / 收藏 / 阅读进度 / 积分商店 / 動畫 等读写流程（对假站点，不会产生真实内容）
 3. `test/session.test.mjs` + `test/browser-login.test.mjs`：会话文件读写与权限、headless Chrome 上的真实登录流程（抓 cookie → 校验 → 落盘）、MCP 工具端到端；本机没有浏览器时自动 skip
 4. `scripts/smoke.mjs`：未登录状态下的工具清单、资源、提示词、错误提示
 

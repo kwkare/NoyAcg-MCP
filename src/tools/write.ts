@@ -739,6 +739,314 @@ export function registerWriteTools(server: McpServer, ctx: ToolContext): void {
       }),
   );
 
+  // ------------------------------------------------------------------ 收藏 / 分类
+
+  server.registerTool(
+    "noy_favorite_book",
+    {
+      title: "收藏 / 取消收藏书籍",
+      description:
+        "把一本书加入或移出收藏。action=add 默认加入（class_id 默认 default 未分类，也可以是自定义分类 id）；" +
+        "action=remove 删除收藏；action=toggle 会先读 Book.F 当前状态再切换。写后会回读 Book.F 确认并记审计日志。",
+      inputSchema: {
+        bid: z.coerce.number().int().positive().describe("书籍 ID（Bid）"),
+        action: z.enum(["add", "remove", "toggle"]).default("add"),
+        class_id: z.string().optional().describe("action=add 时的目标分类：自定义分类 id 或 default（默认）"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ bid, action, class_id }) =>
+      run(async () =>
+        withLock(client, `favorite:${bid}`, async () => {
+          const isFav = async (): Promise<boolean> => {
+            const payload = await client.bookDetail(bid);
+            return Boolean(payload.book?.info?.F);
+          };
+          const before = await isFav();
+          let target: boolean;
+          let note = "";
+          if (action === "add") {
+            target = true;
+            if (before) note = "已在收藏中（未移动分类；要换分类请用 noy_move_favorites）";
+            else {
+              const payload = await client.addFavorite(bid, class_id ?? "default");
+              if (payload.added === false) note = "接口返回 added=false（已收藏）";
+            }
+          } else if (action === "remove") {
+            target = false;
+            if (!before) note = "本来就不在收藏中";
+            else await client.deleteFavorite(bid);
+          } else {
+            target = !before;
+            if (target) {
+              const payload = await client.addFavorite(bid, class_id ?? "default");
+              if (payload.added === false) note = "接口返回 added=false";
+            } else {
+              await client.deleteFavorite(bid);
+            }
+          }
+          let after: boolean | null;
+          try { after = await isFav(); } catch { after = null; }
+          await audit(cfg, { tool: "noy_favorite_book", args: { bid, action, class_id }, ok: true, result: { before, target, after } });
+          if (after === null) return `⚠️ 收藏操作已提交（Bid ${bid} → ${target ? "收藏" : "取消收藏"}），但回读失败，结果未核实。请先检查站点，不要重复提交。`;
+          if (after !== target) return `⚠️ 收藏操作已提交，但回读状态不符（期望 ${target ? "已收藏" : "未收藏"}，实际 ${after ? "已收藏" : "未收藏"}）。请先检查站点，不要重复提交。`;
+          return `${target ? "⭐ 已收藏" : "已取消收藏"} Bid ${bid}（Book.F=${after}）${note ? ` · ${note}` : ""}`;
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "noy_move_favorites",
+    {
+      title: "移动收藏分类（支持批量）",
+      description: "把 1~20 本收藏移动到指定分类（自定义分类 id 或 default 未分类）。底层走 /api/v4/favorites/change/batch（book_ids 重复表单字段）。",
+      inputSchema: {
+        book_ids: z.array(z.coerce.number().int().positive()).min(1).max(20).describe("要移动的书籍 Bid 列表（1~20 个）"),
+        class: z.string().min(1).describe('目标分类：自定义分类 id 或 "default"（未分类）'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ book_ids, class: cls }) =>
+      run(async () => {
+        const key = [...book_ids].sort((a, b) => a - b).join(",");
+        return withLock(client, `favorite-batch:${key}`, async () => {
+          const payload = await client.changeFavoriteClassBatch(book_ids, cls);
+          await audit(cfg, { tool: "noy_move_favorites", args: { book_ids, class: cls }, ok: true, result: { status: payload.status } });
+          return `✅ 已把 ${book_ids.length} 本收藏移动到「${cls === "default" ? "未分类" : cls}」（status=${payload.status}）。可用 noy_list_favorites(class="${cls}") 查看结果。`;
+        });
+      }),
+  );
+
+  server.registerTool(
+    "noy_remove_favorites",
+    {
+      title: "批量删除收藏",
+      description: "批量删除 1~20 本收藏（/api/v4/favorites/delete/batch）。必须显式传 confirm=true；删除后会逐本回读 Book.F 确认。",
+      inputSchema: {
+        book_ids: z.array(z.coerce.number().int().positive()).min(1).max(20).describe("要删除的书籍 Bid 列表（1~20 个）"),
+        confirm: z.boolean().default(false).describe("安全开关：必须显式传 true 才会执行"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ book_ids, confirm }) =>
+      run(async () => {
+        if (!confirm) {
+          return `⛔ 未执行。批量删除 ${book_ids.length} 本收藏是不可恢复操作，确认后请传 confirm=true。`;
+        }
+        const key = [...book_ids].sort((a, b) => a - b).join(",");
+        return withLock(client, `favorite-batch:${key}`, async () => {
+          const payload = await client.deleteFavoriteBatch(book_ids, "book");
+          const stillFav: number[] = [];
+          for (const bid of book_ids) {
+            try {
+              const detail = await client.bookDetail(bid);
+              if (detail.book?.info?.F) stillFav.push(bid);
+            } catch {
+              stillFav.push(bid);
+            }
+          }
+          await audit(cfg, { tool: "noy_remove_favorites", args: { book_ids, confirm }, ok: true, result: { status: payload.status, stillFav } });
+          if (stillFav.length) return `⚠️ 批量删除已提交，但回读仍显示收藏中：${stillFav.join(", ")}。请先检查站点，不要重复提交。`;
+          return `✅ 已删除 ${book_ids.length} 本收藏并回读确认（Book.F=false）。`;
+        });
+      }),
+  );
+
+  server.registerTool(
+    "noy_manage_favorite_class",
+    {
+      title: "管理收藏分类",
+      description: "新增 / 编辑 / 删除自定义收藏分类。action=add 需要 name；edit 需要 class_id + name；delete 需要 class_id 且必须 confirm=true。",
+      inputSchema: {
+        action: z.enum(["add", "edit", "delete"]),
+        class_id: z.string().optional().describe("分类 id（edit / delete 必填）"),
+        name: z.string().optional().describe("分类名（add / edit 必填）"),
+        confirm: z.boolean().default(false).describe("action=delete 时的安全开关"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ action, class_id, name, confirm }) =>
+      run(async () => {
+        if (action === "add") {
+          if (!name || !name.trim()) throw new NoyError("新增分类需要非空的 name");
+          const payload = await client.addFavoriteClass(name.trim());
+          await audit(cfg, { tool: "noy_manage_favorite_class", args: { action, name }, ok: true, result: { status: payload.status } });
+          return `✅ 已新增收藏分类「${name.trim()}」（status=${payload.status}）。接口不返回 id，请调 noy_list_favorite_classes 查看。`;
+        }
+        if (!class_id) throw new NoyError(`${action} 分类需要 class_id`);
+        if (action === "edit") {
+          if (!name || !name.trim()) throw new NoyError("编辑分类需要非空的 name");
+          const payload = await client.editFavoriteClass(class_id, name.trim());
+          await audit(cfg, { tool: "noy_manage_favorite_class", args: { action, class_id, name }, ok: true, result: { status: payload.status } });
+          return `✅ 已更新收藏分类 ${class_id} →「${name.trim()}」（status=${payload.status}）。`;
+        }
+        if (!confirm) return `⛔ 未执行。删除收藏分类 ${class_id} 需要 confirm=true（分类里的收藏是否会保留/回到未分类未确认，请先确认）。`;
+        const payload = await client.deleteFavoriteClass(class_id);
+        await audit(cfg, { tool: "noy_manage_favorite_class", args: { action, class_id, confirm }, ok: true, result: { status: payload.status } });
+        return `✅ 已删除收藏分类 ${class_id}（status=${payload.status}）。`;
+      }),
+  );
+
+  server.registerTool(
+    "noy_toggle_stream_favorite",
+    {
+      title: "收藏 / 取消收藏動畫",
+      description: "切换一部動畫的收藏状态（/api/v3/stream_toggle_fav，toggle）。会先读 f 状态、写后回读并记审计。需要流媒体观看权限。",
+      inputSchema: {
+        sid: z.coerce.number().int().positive().describe("動畫 ID（sid）"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ sid }) =>
+      run(async () =>
+        withLock(client, `stream-fav:${sid}`, async () => {
+          const beforePayload = await client.streamInfo(sid);
+          const before = Boolean(beforePayload.data?.f);
+          const payload = await client.toggleStreamFavorite(sid);
+          let after: boolean | null;
+          try {
+            const afterPayload = await client.streamInfo(sid);
+            after = Boolean(afterPayload.data?.f);
+          } catch {
+            after = null;
+          }
+          const expected = !before;
+          await audit(cfg, { tool: "noy_toggle_stream_favorite", args: { sid }, ok: true, result: { before, expected, after, status: payload.status } });
+          if (after === null) return `⚠️ 動畫收藏切换已提交（sid ${sid}），但回读失败，结果未核实。请先检查站点，不要重复提交。`;
+          if (after !== expected) return `⚠️ 動畫收藏切换已提交，但回读不符（期望 ${expected ? "已收藏" : "未收藏"}，实际 ${after ? "已收藏" : "未收藏"}）。请先检查站点，不要重复提交。`;
+          return `${expected ? "⭐ 已收藏" : "已取消收藏"} 動畫 sid ${sid}（f=${after}）。`;
+        }),
+      ),
+  );
+
+  // ------------------------------------------------------------------ 阅读 / 历史
+
+  server.registerTool(
+    "noy_sync_reading",
+    {
+      title: "上传阅读进度",
+      description: "把某本书的阅读进度同步到云端（POST /api/v4/sync/reading，bid + chapter_id）。chapter_id 来自 noy_book_detail 的章节 ID。会写入云端进度并记审计。",
+      inputSchema: {
+        bid: z.coerce.number().int().positive().describe("书籍 ID（Bid）"),
+        chapter_id: z.coerce.number().int().positive().describe("章节 ID"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ bid, chapter_id }) =>
+      run(async () => {
+        const payload = await client.syncReading(bid, chapter_id);
+        await audit(cfg, { tool: "noy_sync_reading", args: { bid, chapter_id }, ok: true, result: { status: payload.status, accepted: payload.accepted, has_data: payload.has_data } });
+        if (payload.has_data && payload.data) {
+          return `✅ 已同步阅读进度：Bid ${bid} → chapter_id ${payload.data.chapter_id ?? chapter_id}（更新于 ${fmtTime(payload.data.updated_at)}）`;
+        }
+        return `📖 阅读进度已提交：Bid ${bid} chapter_id=${chapter_id} · status=${payload.status} · accepted=${payload.accepted ?? "?"} · has_data=${payload.has_data ?? "?"}${payload.msg ? ` · ${payload.msg}` : ""}`;
+      }),
+  );
+
+  server.registerTool(
+    "noy_clear_history",
+    {
+      title: "清空浏览历史",
+      description: "清空账号下全部云端浏览历史（POST /api/v3/history/clear），不可恢复。必须显式传 confirm=true；清空后会回读确认。",
+      inputSchema: {
+        confirm: z.boolean().default(false).describe("安全开关：必须显式传 true 才会清空"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ confirm }) =>
+      run(async () => {
+        if (!confirm) return "⛔ 未执行。清空全部浏览历史不可恢复，确认后请传 confirm=true。";
+        const payload = await client.clearHistory();
+        let confirmed = false;
+        try {
+          const after = await client.history(0);
+          confirmed = Array.isArray(after.data) && after.data.length === 0;
+        } catch {
+          confirmed = false;
+        }
+        await audit(cfg, { tool: "noy_clear_history", args: { confirm }, ok: true, result: { status: payload.status, confirmed } });
+        return confirmed
+          ? "✅ 已清空浏览历史（回读 history 为空）。"
+          : `⚠️ 清空请求已提交（status=${payload.status}），但回读历史失败，请自行确认。`;
+      }),
+  );
+
+  // ------------------------------------------------------------------ 积分商店 / 推送
+
+  server.registerTool(
+    "noy_buy_store_item",
+    {
+      title: "购买积分商店物品",
+      description:
+        "用积分购买商店物品（POST /api/v3/buy_store，id 来自 noy_list_store_items）。**会真实扣积分**；" +
+        "必须显式传 confirm=true。未确认时会先显示商品名和价格（price 单位 1/100 积分，展示换算后的积分）。",
+      inputSchema: {
+        id: z.coerce.number().int().positive().describe("商品 id（来自 noy_list_store_items）"),
+        confirm: z.boolean().default(false).describe("安全开关：必须显式传 true 才会购买（会扣积分）"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ id, confirm }) =>
+      run(async () =>
+        withLock(client, `store:${id}`, async () => {
+          const findItem = async (): Promise<{ item: Record<string, any>; time: Record<string, any> } | null> => {
+            for (let page = 1; page <= 5; page += 1) {
+              const list = await client.storeList(page);
+              const items: Record<string, any>[] = list.data ?? [];
+              const hit = items.find((item) => Number(item.id) === id);
+              if (hit) return { item: hit, time: list.time ?? {} };
+              if (items.length < 40) break;
+            }
+            return null;
+          };
+          const found = await findItem();
+          const itemName = found ? String(found.item.name ?? `#${id}`) : `#${id}`;
+          const price = found ? Number(found.item.price ?? 0) : 0;
+          if (!confirm) {
+            if (!found) return `⛔ 未执行：积分商店里没有找到商品 #${id}。`;
+            return `⛔ 未购买。商品 #${id}「${itemName}」价格 ${(price / 100).toFixed(2)} 积分；确认购买请传 confirm=true（会真实扣积分）。`;
+          }
+          let payload: Record<string, any>;
+          try {
+            payload = await client.buyStore(id);
+          } catch (err) {
+            if (err instanceof NoyApiError) {
+              if (err.status === "amount") return `❌ 积分不足，未购买 #${id}（status=amount）。`;
+              if (err.status === "not_found") return `❌ 商品 #${id} 不存在（status=not_found）。`;
+            }
+            throw err;
+          }
+          await audit(cfg, { tool: "noy_buy_store_item", args: { id, confirm }, ok: true, result: { status: payload.status, name: itemName, price } });
+          let balance = "";
+          try {
+            const info = await client.userinfo();
+            if (info.userinfo?.Integral !== undefined) balance = ` · 当前积分 ${info.userinfo.Integral}`;
+          } catch {
+            balance = "";
+          }
+          return `✅ 已购买商品 #${id}「${itemName}」，花费约 ${(price / 100).toFixed(2)} 积分${balance}。可用 noy_list_store_items 查看拥有状态。`;
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "noy_mark_push_read",
+    {
+      title: "标记推送已读",
+      description: "把某部作品的更新推送标记为已读（POST /api/v4/push/set/read，comic_id）。会记审计日志。",
+      inputSchema: {
+        comic_id: z.coerce.number().int().positive().describe("作品 ID（书籍 Bid）"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ comic_id }) =>
+      run(async () => {
+        const payload = await client.setPushRead(comic_id);
+        await audit(cfg, { tool: "noy_mark_push_read", args: { comic_id }, ok: true, result: { status: payload.status } });
+        return `✅ 已把 Bid ${comic_id} 的更新推送标记为已读（status=${payload.status}）。`;
+      }),
+  );
+
   // 账号密码登录默认关闭：密码会进入对话记录 / 宿主日志，风险比复制 cookie 高
   if (cfg.allowPasswordLogin) {
     server.registerTool(

@@ -3,7 +3,7 @@ import type { Config } from "./config.js";
 import { refreshStoredSession } from "./session.js";
 import { VERSION } from "./version.js";
 
-export type FormValue = string | number | boolean | null | undefined;
+export type FormValue = string | number | boolean | null | undefined | Array<string | number>;
 export type FormBody = Record<string, FormValue>;
 export type Json = Record<string, any>;
 
@@ -192,11 +192,16 @@ export class NoyClient {
     throw new NoyAuthError();
   }
 
-  /** 发一个表单请求并校验业务状态 */
+  /** 发一个表单请求并校验业务状态；数组值会编码成重复同名表单字段 */
   async post<T = Json>(path: string, form: FormBody = {}, opts: RequestOptions = {}): Promise<T> {
     const body = new URLSearchParams();
     for (const [key, value] of Object.entries(form)) {
-      if (value !== undefined && value !== null) body.set(key, String(value));
+      if (value === undefined || value === null) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) if (item !== null && item !== undefined) body.append(key, String(item));
+      } else {
+        body.set(key, String(value));
+      }
     }
     const url = path.startsWith("http") ? path : `${this.cfg.baseUrl}${path}`;
     return this.withSession(async () => {
@@ -208,6 +213,19 @@ export class NoyClient {
       const payload = await this.parse<T>(res, path);
       this.raiseForStatus(payload, path);
       return payload;
+    });
+  }
+
+  /** 发 JSON 请求体的 POST（目前仅 /api/v4/favorites/chapter_updates 使用） */
+  async postJson<T = Json>(path: string, payload: unknown, opts: RequestOptions = {}): Promise<T> {
+    const url = path.startsWith("http") ? path : `${this.cfg.baseUrl}${path}`;
+    return this.withSession(async () => {
+      const headers = this.headers(this.adult(opts.adult), true);
+      headers["content-type"] = "application/json";
+      const res = await this.request(url, { method: "POST", headers, body: JSON.stringify(payload) }, opts);
+      const data = await this.parse<T>(res, path);
+      this.raiseForStatus(data, path);
+      return data;
     });
   }
 
@@ -377,6 +395,177 @@ export class NoyClient {
 
   msgCount(): Promise<Json> {
     return this.post("/api/v4/msg/count", {}, { retry: 2 });
+  }
+
+  // ------------------------------------------------------------------ 收藏
+
+  favorites(input: { page?: number; class?: string; filter?: string; adult?: boolean } = {}): Promise<Json> {
+    const cls = input.class === "all" ? "" : input.class ?? "";
+    return this.post(
+      "/api/v4/favorites/get",
+      { page: input.page ?? 1, class: cls, filter: input.filter ?? "" },
+      { adult: input.adult, retry: 2 },
+    );
+  }
+
+  toggleFavorite(bid: number | string, adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/favorites/toggle", { bid }, { adult });
+  }
+
+  addFavorite(bid: number | string, classId: string, adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/favorites/add", { bid, class_id: classId }, { adult });
+  }
+
+  deleteFavorite(bid: number | string, adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/favorites/delete", { bid }, { adult });
+  }
+
+  changeFavoriteClass(bid: number | string, cls: string, adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/favorites/change", { bid, class: cls }, { adult });
+  }
+
+  changeFavoriteClassBatch(bookIds: Array<number | string>, cls: string, adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/favorites/change/batch", { book_ids: bookIds, class: cls }, { adult });
+  }
+
+  deleteFavoriteBatch(bookIds: Array<number | string>, type = "book", adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/favorites/delete/batch", { book_ids: bookIds, type }, { adult });
+  }
+
+  favoriteClasses(): Promise<Json> {
+    return this.post("/api/v4/favorites/class/get", {}, { retry: 2 });
+  }
+
+  addFavoriteClass(name: string): Promise<Json> {
+    return this.post("/api/v4/favorites/class/add", { name });
+  }
+
+  editFavoriteClass(classId: string, name: string): Promise<Json> {
+    return this.post("/api/v4/favorites/class/edit", { class_id: classId, name });
+  }
+
+  deleteFavoriteClass(classId: string): Promise<Json> {
+    return this.post("/api/v4/favorites/class/delete", { class_id: classId });
+  }
+
+  favoritesStream(page = 1, streamAll = 1, adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/favorites/stream/get", { page, stream_all: streamAll }, { adult, retry: 2 });
+  }
+
+  favoriteChapterUpdates(bids: Array<number | string>): Promise<Json> {
+    return this.postJson("/api/v4/favorites/chapter_updates", { bids }, { retry: 2 });
+  }
+
+  toggleStreamFavorite(sid: number | string, adult?: boolean): Promise<Json> {
+    return this.post("/api/v3/stream_toggle_fav", { sid }, { adult });
+  }
+
+  // ------------------------------------------------------------------ 推送 / 阅读 / 历史
+
+  pushList(kind: "all" | "unread" = "all"): Promise<Json> {
+    return this.get(kind === "unread" ? "/api/v4/push/unread" : "/api/v4/push", { retry: 2 });
+  }
+
+  setPushRead(comicId: number | string): Promise<Json> {
+    return this.post("/api/v4/push/set/read", { comic_id: comicId });
+  }
+
+  readingProgress(bid: number | string): Promise<Json> {
+    return this.get(`/api/v4/sync/reading/${bid}`, { retry: 2 });
+  }
+
+  syncReading(bid: number | string, chapterId: number | string): Promise<Json> {
+    return this.post("/api/v4/sync/reading", { bid, chapter_id: chapterId });
+  }
+
+  history(start = 0): Promise<Json> {
+    return this.post("/api/v3/history", { start }, { retry: 2 });
+  }
+
+  clearHistory(): Promise<Json> {
+    return this.post("/api/v3/history/clear", {});
+  }
+
+  // ------------------------------------------------------------------ 积分 / 商店
+
+  pointRecords(page = 1): Promise<Json> {
+    return this.post("/api/v3/point_record", { page }, { retry: 2 });
+  }
+
+  storeList(page = 1): Promise<Json> {
+    return this.post("/api/v3/store_list", { page }, { retry: 2 });
+  }
+
+  buyStore(id: number | string): Promise<Json> {
+    return this.post("/api/v3/buy_store", { id });
+  }
+
+  // ------------------------------------------------------------------ 搜索 / 分类 / 榜单 / 動畫
+
+  searchBooks(input: {
+    value: string;
+    mode?: string;
+    sort?: string;
+    type?: string;
+    finished?: string;
+    page?: number;
+    adult?: boolean;
+  }): Promise<Json> {
+    const norm = (value: string | undefined, fallback: string) => (!value || value === fallback ? "" : value);
+    return this.post(
+      "/api/v4/search/fetch",
+      {
+        value: input.value,
+        mode: norm(input.mode, "default"),
+        sort: norm(input.sort, "default"),
+        type: norm(input.type, "all"),
+        finished: norm(input.finished, "all"),
+        page: input.page ?? 1,
+      },
+      { adult: input.adult, retry: 2 },
+    );
+  }
+
+  bigTagList(adult?: boolean): Promise<Json> {
+    return this.post("/api/bigtaglist", {}, { adult, retry: 2 });
+  }
+
+  bookList(page = 1, sort = "new", finished = "", adult?: boolean): Promise<Json> {
+    return this.post("/api/b1/booklist", { page, sort, finished }, { adult, retry: 2 });
+  }
+
+  randomBooks(adult?: boolean): Promise<Json> {
+    return this.post("/api/v4/book/random", {}, { adult, retry: 2 });
+  }
+
+  readLeaderboard(page = 1, type = "day", adult?: boolean): Promise<Json> {
+    return this.post("/api/readLeaderboard", { page, type }, { adult, retry: 2 });
+  }
+
+  favLeaderboard(page = 1, type = "day", adult?: boolean): Promise<Json> {
+    return this.post("/api/favLeaderboard", { page, type }, { adult, retry: 2 });
+  }
+
+  proportion(page = 1, adult?: boolean): Promise<Json> {
+    return this.post("/api/proportion", { page }, { adult, retry: 2 });
+  }
+
+  favoritesRecommend(page = 1, adult?: boolean): Promise<Json> {
+    return this.post("/api/favoritesrecommend", { page }, { adult, retry: 2 });
+  }
+
+  streamList(page = 1, streamAll = 1, adult?: boolean): Promise<Json> {
+    return this.post("/api/v3/stream_list", { page, stream_all: streamAll }, { adult, retry: 2 });
+  }
+
+  streamInfo(sid: number | string, version?: number, adult?: boolean): Promise<Json> {
+    const form: FormBody = { sid, stream_all: 1 };
+    if (version !== undefined && version !== null) form.version = version;
+    return this.post("/api/v3/stream_info", form, { adult, retry: 2 });
+  }
+
+  streamHash(sid: number | string, page = 1, adult?: boolean): Promise<Json> {
+    return this.post("/api/v3/get_stream_hash", { sid, page }, { adult, retry: 2 });
   }
 
   // ------------------------------------------------------------------ 图床

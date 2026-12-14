@@ -61,8 +61,98 @@ export async function startMockSite() {
     today: false,
     continuous: 10,
     records: [{ id: 1, uid: 12345, continuous: 10, ip: "0.0.0.0", time: `${new Date().toISOString().slice(0, 10)}T00:00:00+08:00`, weekday: 2 }],
+    favorites: {},
+    favoriteClasses: [],
+    nextClassId: 1,
+    streamFavorites: [],
+    pushItems: [{ bid: 66377, name: "测试漫画", create_time: nowSec() - 60, update_id: 9, read: false }],
+    reading: {},
+    history: [],
+    pointRecords: [
+      { id: 101, value: 100, time: nowSec() - 60, comment: "Sign In" },
+      { id: 100, value: 200, time: nowSec() - 120, comment: "Active" },
+      { id: 99, value: -50, time: nowSec() - 180, comment: "Store Buy" },
+    ],
+    storeItems: [
+      { id: 1, name: "Noy 流媒體", des: "购买后可以获得一个月的流媒体权限", image: "/file/store/stream.webp", price: 1500, amount: 10, sort: 0 },
+      { id: 2, name: "額外注冊名額", des: "增加注册名额", image: "/file/store/stream.webp", price: 2500, amount: 0, sort: 0 },
+      { id: 3, name: "高級徽章", des: "一个徽章", image: "/image/badge.webp", price: 10000, amount: 0, sort: 0 },
+      { id: 5, name: "100 天簽到紀念徽章", des: "签到徽章", image: "/image/100-badge.webp", price: 1000, amount: -1, sort: 0 },
+    ],
+    storeTime: { "1": 0, "2": 0 },
+    streamAccess: true,
+    streams: [
+      {
+        sid: 100,
+        version: 1,
+        name: "學生會也有洞！",
+        des: "剧情简介",
+        tags: "校園,喜劇",
+        pages: "",
+        type: 0,
+        count: 4,
+        time: nowSec() - 1000,
+        up_time: nowSec() - 500,
+        f: false,
+        views: 438,
+        favorites: 35,
+        domain: "https://stream.test",
+        series: [
+          { id: 1, sid: 100, path: "1", sort: 0, created_at: nowSec() - 1000 },
+          { id: 2, sid: 100, path: "2", sort: 1, created_at: nowSec() - 900 },
+        ],
+      },
+    ],
     calls: [],
   };
+
+  const makeBook = (bid, name = `书 ${bid}`, overrides = {}) => ({
+    Bid: bid,
+    Mode: 1,
+    Bookname: name,
+    alias: "",
+    Description: "",
+    Author: "作者",
+    Pname: "未知",
+    Ptag: "搞笑 校園",
+    Otag: "原創",
+    Time: nowSec() - 1000,
+    Views: 100,
+    Favorites: 50,
+    F: state.favorites[bid] !== undefined,
+    Len: 1,
+    Adult: 0,
+    Status: 0,
+    publish_year: "",
+    RatingSUM: 0,
+    RatingCount: 0,
+    RatingBayes: 0,
+    ...overrides,
+  });
+
+  const bookDetailBook = (bid, name = "测试漫画", overrides = {}) => ({
+    Bid: bid,
+    Mode: 1,
+    Bookname: name,
+    alias: "Test Manga",
+    Description: "简介",
+    Author: "作者",
+    Pname: "未知",
+    Ptag: "搞笑 校園",
+    Otag: "原創",
+    Time: nowSec() - 1000,
+    Views: 100,
+    Favorites: 50,
+    F: state.favorites[bid] !== undefined,
+    Len: 1,
+    Adult: 0,
+    Status: 0,
+    publish_year: "2022",
+    RatingSUM: 9.7,
+    RatingCount: 14,
+    RatingBayes: 0,
+    ...overrides,
+  });
 
   const json = (res, payload) => {
     res.writeHead(200, { "content-type": "application/json;charset=utf-8" });
@@ -346,6 +436,198 @@ export async function startMockSite() {
       return json(res, { status: "ok", sysmsg: { count: 0, len: 0, msg: [] } });
     }
 
+    // ---------------------------------------------------------------- 收藏
+    if (path === "/api/v4/favorites/get") {
+      const form = asForm(body);
+      const page = Number(form.page ?? 1);
+      const cls = String(form.class ?? "");
+      const filter = String(form.filter ?? "").trim().toLowerCase();
+      let entries = Object.entries(state.favorites);
+      if (cls === "default") entries = entries.filter(([, value]) => value === "");
+      else if (cls && cls !== "all") entries = entries.filter(([, value]) => value === cls);
+      if (filter) entries = entries.filter(([bid]) => `书 ${bid} 测试漫画`.toLowerCase().includes(filter));
+      const pageItems = entries.slice((page - 1) * 20, page * 20);
+      return json(res, {
+        status: "ok",
+        count: entries.length,
+        class_map: Object.fromEntries(pageItems.map(([bid, value]) => [String(bid), value])),
+        data: pageItems.map(([bid]) => makeBook(Number(bid), `书 ${bid}`, { F: true })),
+      });
+    }
+    if (path === "/api/v4/favorites/toggle") {
+      const bid = String(asForm(body).bid);
+      if (state.favorites[bid] !== undefined) delete state.favorites[bid];
+      else state.favorites[bid] = "";
+      return json(res, { status: "ok" });
+    }
+    if (path === "/api/v4/favorites/add") {
+      const form = asForm(body);
+      const bid = String(form.bid);
+      const classId = String(form.class_id ?? "");
+      if (!classId || (classId !== "default" && !state.favoriteClasses.some((c) => c.id === classId))) {
+        return json(res, { status: "class_id_err" });
+      }
+      const existed = state.favorites[bid] !== undefined;
+      if (!existed) state.favorites[bid] = classId === "default" ? "" : classId;
+      return json(res, { status: "ok", added: !existed });
+    }
+    if (path === "/api/v4/favorites/delete") {
+      delete state.favorites[String(asForm(body).bid)];
+      return json(res, { status: "ok" });
+    }
+    if (path === "/api/v4/favorites/change") {
+      const form = asForm(body);
+      const bid = String(form.bid);
+      const cls = String(form.class ?? "");
+      if (state.favorites[bid] !== undefined) state.favorites[bid] = cls === "default" ? "" : cls;
+      return json(res, { status: "ok" });
+    }
+    if (path === "/api/v4/favorites/change/batch" || path === "/api/v4/favorites/delete/batch") {
+      const params = new URLSearchParams(body);
+      const ids = params.getAll("book_ids");
+      const isDelete = path.endsWith("/delete/batch");
+      for (const bid of ids) {
+        if (isDelete) delete state.favorites[bid];
+        else if (state.favorites[bid] !== undefined) {
+          const cls = String(params.get("class") ?? "");
+          state.favorites[bid] = cls === "default" ? "" : cls;
+        }
+      }
+      return json(res, { status: "ok" });
+    }
+    if (path === "/api/v4/favorites/class/get") {
+      return json(res, { status: "ok", data: state.favoriteClasses });
+    }
+    if (path === "/api/v4/favorites/class/add") {
+      const name = String(asForm(body).name ?? "");
+      state.favoriteClasses.push({ id: `class-${state.nextClassId++}`, name });
+      return json(res, { status: "ok" });
+    }
+    if (path === "/api/v4/favorites/class/edit") {
+      const form = asForm(body);
+      const item = state.favoriteClasses.find((c) => c.id === form.class_id);
+      if (item) item.name = String(form.name ?? "");
+      return json(res, { status: "ok" });
+    }
+    if (path === "/api/v4/favorites/class/delete") {
+      const classId = String(asForm(body).class_id);
+      state.favoriteClasses = state.favoriteClasses.filter((c) => c.id !== classId);
+      for (const bid of Object.keys(state.favorites)) if (state.favorites[bid] === classId) state.favorites[bid] = "";
+      return json(res, { status: "ok" });
+    }
+    if (path === "/api/v4/favorites/stream/get") {
+      const data = state.streamFavorites.map((sid) => state.streams.find((s) => s.sid === sid)).filter(Boolean);
+      return json(res, { status: "ok", count: data.length, data });
+    }
+    if (path === "/api/v4/favorites/chapter_updates") {
+      let payload;
+      try { payload = JSON.parse(body); } catch { payload = {}; }
+      const bids = Array.isArray(payload?.bids) ? payload.bids : [];
+      if (bids.length < 1 || bids.length > 20) {
+        return json(res, { status: "bid_err", msg: "bids must contain 1 to 20 items" });
+      }
+      return json(res, { status: "ok", data: bids.map((bid) => ({ bid: Number(bid), has_update: Number(bid) % 2 === 0 })) });
+    }
+
+    // ---------------------------------------------------------------- 推送 / 阅读 / 历史
+    if (path === "/api/v4/push" || path === "/api/v4/push/unread") {
+      const unreadOnly = path.endsWith("/unread");
+      const data = state.pushItems.filter((item) => !unreadOnly || !item.read).map(({ read, ...item }) => item);
+      return json(res, { status: "ok", data });
+    }
+    if (path === "/api/v4/push/set/read") {
+      const comicId = Number(asForm(body).comic_id);
+      for (const item of state.pushItems) if (item.bid === comicId) item.read = true;
+      return json(res, { status: "ok" });
+    }
+    const readingGet = path.match(/^\/api\/v4\/sync\/reading\/(\d+)$/);
+    if (readingGet) {
+      const data = state.reading[readingGet[1]] ?? null;
+      return json(res, { status: "ok", has_data: Boolean(data), data, msg: data ? "" : "No reading progress on server", sync_time: nowSec() });
+    }
+    if (path === "/api/v4/sync/reading") {
+      const form = asForm(body);
+      const bid = Number(form.bid);
+      const chapterId = Number(form.chapter_id);
+      const data = { bid, chapter_id: chapterId, uid: state.uid, updated_at: nowSec() };
+      state.reading[String(bid)] = data;
+      return json(res, { status: "ok", accepted: true, has_data: true, data, msg: "", sync_time: nowSec() });
+    }
+    if (path === "/api/v3/history") {
+      const start = Number(asForm(body).start ?? 0);
+      return json(res, { status: "ok", data: state.history.slice(start, start + 20) });
+    }
+    if (path === "/api/v3/history/clear") {
+      state.history = [];
+      return json(res, { status: "ok" });
+    }
+
+    // ---------------------------------------------------------------- 积分 / 商店
+    if (path === "/api/v3/point_record") {
+      const page = Number(asForm(body).page ?? 1);
+      return json(res, { status: "ok", data: state.pointRecords.slice((page - 1) * 40, page * 40) });
+    }
+    if (path === "/api/v3/store_list") {
+      const page = Number(asForm(body).page ?? 1);
+      const data = state.storeItems.slice((page - 1) * 40, page * 40);
+      return json(res, { status: "ok", data, len: state.storeItems.length, buy: [], time: { uid: state.uid, ...state.storeTime } });
+    }
+    if (path === "/api/v3/buy_store") {
+      const id = Number(asForm(body).id);
+      const item = state.storeItems.find((x) => x.id === id);
+      if (!item) return json(res, { status: "not_found" });
+      const cost = Number(item.price) / 100;
+      if (Number(state.integral) < cost) return json(res, { status: "amount" });
+      state.integral = Number((Number(state.integral) - cost).toFixed(2));
+      if (item.id === 1) state.storeTime["1"] = nowSec() + 30 * 24 * 3600;
+      if (item.id === 2) state.storeTime["2"] = Number(state.storeTime["2"] ?? 0) + 1;
+      return json(res, { status: "ok" });
+    }
+
+    // ---------------------------------------------------------------- 搜索 / 分类 / 榜单 / 動畫
+    if (path === "/api/v4/search/fetch") {
+      const form = asForm(body);
+      const isStream = form.type === "stream";
+      const item = isStream
+        ? { id: -100, name: "搜索動畫", description: "简介", author: "", tags: ["動畫"], pname: [], otag: [], time: nowSec(), views: 10, favorites: 1, F: false, source: "stream", mode: 0, adult: 0, status: 0, publish_year: "", rating_sum: 0 }
+        : { id: 30020, name: "迷迷糊糊狐狸Q", description: "简介", author: "雨隐ギド", tags: ["耽美"], pname: ["未知"], otag: ["原創"], time: nowSec() - 1000, views: 40, favorites: 4, F: false, source: "book", mode: 1, adult: 0, status: 1, publish_year: "2019", rating_sum: 10 };
+      return json(res, { status: "ok", count: 1, data: [item] });
+    }
+    if (path === "/api/bigtaglist") {
+      return json(res, { status: "ok", data: [{ tag: "奇幻", search: ["奇幻"], cover: 14465 }, { tag: "戀愛", search: ["戀愛"], cover: 14560 }] });
+    }
+    if (path === "/api/b1/booklist") return json(res, { status: "ok", info: [makeBook(1, "最新书")], len: 46108 });
+    if (path === "/api/v4/book/random") return json(res, { status: "ok", data: [makeBook(9, "随机书")] });
+    if (path === "/api/readLeaderboard" || path === "/api/favLeaderboard" || path === "/api/proportion" || path === "/api/favoritesrecommend") {
+      return json(res, { status: "ok", info: [makeBook(2, "榜单书")], len: 20 });
+    }
+    if (path === "/api/v3/stream_list") {
+      if (!state.streamAccess) return json(res, { status: "noAccess" });
+      return json(res, { status: "ok", data: state.streams, len: state.streams.length });
+    }
+    if (path === "/api/v3/stream_info") {
+      if (!state.streamAccess) return json(res, { status: "noAccess" });
+      const sid = Number(asForm(body).sid);
+      const stream = state.streams.find((s) => s.sid === sid) ?? state.streams[0];
+      return json(res, { status: "ok", data: stream });
+    }
+    if (path === "/api/v3/get_stream_hash") {
+      if (!state.streamAccess) return json(res, { status: "noAccess" });
+      const page = Number(asForm(body).page ?? 1);
+      return json(res, { status: "ok", hash: `hash-${page}` });
+    }
+    if (path === "/api/v3/stream_toggle_fav") {
+      if (!state.streamAccess) return json(res, { status: "noAccess" });
+      const sid = Number(asForm(body).sid);
+      const stream = state.streams.find((s) => s.sid === sid);
+      const idx = state.streamFavorites.indexOf(sid);
+      if (idx >= 0) state.streamFavorites.splice(idx, 1);
+      else state.streamFavorites.push(sid);
+      const active = idx < 0;
+      if (stream) stream.f = active;
+      return json(res, { status: "ok" });
+    }
+
     if (path === "/api/logout") return json(res, { status: "logout" });
 
     if (path === "/api/v3/remove_content") {
@@ -371,27 +653,7 @@ export async function startMockSite() {
         status: "ok",
         uid: state.uid,
         book: {
-          info: {
-            Bid: bid,
-            Bookname: "测试漫画",
-            alias: "Test Manga",
-            Description: "简介",
-            Author: "作者",
-            Pname: "未知",
-            Ptag: "搞笑 校園",
-            Otag: "原創",
-            Time: nowSec() - 1000,
-            Views: 100,
-            Favorites: 50,
-            F: false,
-            Len: 1,
-            Adult: 0,
-            Status: 0,
-            publish_year: "2022",
-            RatingSUM: 9.7,
-            RatingCount: 14,
-            RatingBayes: 0,
-          },
+          info: bookDetailBook(bid),
           recommend: [{ bid: 1, bookname: "推荐漫画", author: "某人", tags: "校園", views: 10, favorites: 5, mode: true, status: true }],
           translate: "",
         },
