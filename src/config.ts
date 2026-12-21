@@ -40,6 +40,8 @@ export interface Config {
   commentCooldownMs: number;
   /** 图片下载缓存目录（给 agent 读图用） */
   imageCacheDir: string;
+  /** 图片缓存保留天数；0 表示不清理 */
+  imageCacheMaxAgeDays: number;
 }
 
 function bool(value: string | undefined, fallback = false): boolean {
@@ -52,6 +54,15 @@ function bool(value: string | undefined, fallback = false): boolean {
 
 function num(value: string | undefined, fallback: number): number {
   const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** 正数或 0；0 / off / false 表示禁用；空或非法值用 fallback */
+function days(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === "") return fallback;
+  const v = value.trim().toLowerCase();
+  if (["0", "off", "false", "no"].includes(v)) return 0;
+  const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
@@ -100,5 +111,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     browserLoginEnabled: !bool(env.NOY_DISABLE_BROWSER_LOGIN, false),
     commentCooldownMs: num(env.NOY_COMMENT_COOLDOWN_MS, 25_000),
     imageCacheDir: env.NOY_IMAGE_CACHE_DIR?.trim() || join(home, "images"),
+    imageCacheMaxAgeDays: days(env.NOY_IMAGE_CACHE_MAX_AGE_DAYS, 7),
   };
 }

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { NoyApiError } from "../errors.js";
+import { pruneImageCache, type PruneResult } from "../image-cache.js";
 import { clip, describeError, failText, fmtTime, fmtUntil, json, okText, run } from "../format.js";
 
 export interface ToolContext {
@@ -116,6 +117,22 @@ function streamLine(stream: Record<string, any>, index: number): string {
 }
 
 const PERIOD_LABEL: Record<string, string> = { day: "日榜", week: "週榜", moon: "月榜" };
+
+const IMAGE_CACHE_CLEAN_INTERVAL_MS = 60 * 60 * 1000;
+let lastImageCacheCleanupAt = 0;
+
+/** best-effort 清理图片缓存；同一进程内默认最多每小时扫描一次 */
+async function cleanupImageCache(cfg: Config, force = false): Promise<PruneResult | null> {
+  if (!cfg.imageCacheMaxAgeDays || cfg.imageCacheMaxAgeDays <= 0) return null;
+  const now = Date.now();
+  if (!force && now - lastImageCacheCleanupAt < IMAGE_CACHE_CLEAN_INTERVAL_MS) return null;
+  lastImageCacheCleanupAt = now;
+  const result = await pruneImageCache(cfg.imageCacheDir, cfg.imageCacheMaxAgeDays * 86_400_000, now).catch(() => null);
+  if (result && result.removed > 0) {
+    console.error(`[noyacg-mcp] 图片缓存清理：删除 ${result.removed} 个超过 ${cfg.imageCacheMaxAgeDays} 天的文件`);
+  }
+  return result;
+}
 
 export function registerReadTools(server: McpServer, ctx: ToolContext): void {
   const { client, cfg } = ctx;
@@ -551,14 +568,21 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
         const filePath = join(cfg.imageCacheDir, `${hash}-${basename(pathname) || `image${extname(pathname) || ".img"}`}`);
         await mkdir(cfg.imageCacheDir, { recursive: true, mode: 0o700 });
         await writeFile(filePath, buffer, { mode: 0o600 });
+        const pruned = await cleanupImageCache(cfg);
 
-        const text = [
+        const lines = [
           `🖼 已下载：${(buffer.byteLength / 1024).toFixed(1)} KB · ${mimeType}`,
           `本地路径：${filePath}`,
           `原始地址：${url}`,
+        ];
+        if (pruned && pruned.removed > 0) {
+          lines.push(`🧹 已清理 ${pruned.removed} 个超过 ${cfg.imageCacheMaxAgeDays} 天的过期缓存`);
+        }
+        lines.push(
           "",
           "直接把上面的本地路径作为附件读入即可看图；也可以再调一次 noy_download_image(inline=true)。",
-        ].join("\n");
+        );
+        const text = lines.join("\n");
 
         if (!inline) return okText(text);
         if (buffer.byteLength > 8 * 1024 * 1024) {

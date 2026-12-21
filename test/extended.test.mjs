@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -71,6 +71,8 @@ describe("新增工具集成（收藏 / 搜索 / 榜单 / 動畫 / 阅读 / 积�
       NOY_BUCKET_URL: site.base,
       NOY_AUDIT_LOG: auditPath,
       NOY_SESSION_FILE: join(workDir, "session.json"),
+      NOY_IMAGE_CACHE_DIR: join(workDir, "images"),
+      NOY_IMAGE_CACHE_MAX_AGE_DAYS: "7",
       NOY_TIMEOUT_MS: "5000",
     });
   });
@@ -325,6 +327,26 @@ describe("新增工具集成（收藏 / 搜索 / 榜单 / 動畫 / 阅读 / 积�
     assert.equal(missing.isError, false, missing.text);
     assert.match(missing.text, /不存在/);
     site.state.integral = 100;
+  });
+
+  it("noy_download_image：下载后自动清理 7 天前的过期缓存", async () => {
+    const cacheDir = join(workDir, "images");
+    await mkdir(cacheDir, { recursive: true });
+    const oldFile = join(cacheDir, "old.webp");
+    const freshFile = join(cacheDir, "fresh.webp");
+    await writeFile(oldFile, "old");
+    await writeFile(freshFile, "fresh");
+    const oldDate = new Date(Date.now() - 8 * 86_400_000);
+    await utimes(oldFile, oldDate, oldDate);
+
+    const res = await server.call("noy_download_image", { source: "image/a.webp" });
+    assert.equal(res.isError, false, res.text);
+    assert.match(res.text, /已清理 1 个超过 7 天的过期缓存/);
+    await assert.rejects(stat(oldFile), { code: "ENOENT" });
+    assert.ok((await stat(freshFile)).isFile(), "未过期文件应保留");
+    const match = res.text.match(/本地路径：(.+)/);
+    assert.ok(match, res.text);
+    assert.ok((await stat(match[1].trim())).isFile(), "刚下载的新文件应保留");
   });
 
   it("新写操作也落审计日志，且不含 cookie", async () => {

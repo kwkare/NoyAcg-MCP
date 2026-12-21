@@ -16,6 +16,7 @@ agent：今天热帖是……（附带评论里在吵什么）
 
 - **请求自动重试**：只读请求遇到网络错误、超时、HTTP 429 或 5xx 时最多重试两次；写操作仅在确定连接尚未建立时重试，结果不确定时提示先检查站点状态；`retry: 0` 明确禁用重试
 - **写操作结果确认**：成功提交后立即记录审计；回读失败时提示先检查站点，避免重复提交。评论、点赞、徽章及签到的并发操作在单个 MCP 进程内排队
+- **图片缓存自动清理**：`noy_download_image` 下载到缓存目录的图片默认保留 7 天；MCP 启动时与下载后（同一进程最多每小时一次）自动删除超过期限的普通文件，忽略目录与符号链接；可用 `NOY_IMAGE_CACHE_MAX_AGE_DAYS` 调整天数（`0` / `off` 关闭）
 - **图片和删除校验**：图片重定向逐跳检查站点地址，下载上限 20 MB；删除评论前确认目标出现在当前可见评论中且属于当前账号
 - **浏览器登录**：`noy_browser_login` 打开独立 Chrome 窗口，用户自己登录，自动抓 `NOY_SESSION` 并保存，**当前进程立刻生效**
 - **会话热刷新**：运行期间自动检测会话文件变化；Cookie 过期后用 `noyacg-mcp login` 或 `noy_browser_login` 重新登录，下一次工具调用自动使用新 cookie，**不需要重启 / 重载 MCP 客户端**
@@ -107,6 +108,7 @@ node dist/index.js login --timeout 120
 | `NOY_MAX_UPLOAD_MB` | `20` | 单张图片上传的配置上限；帖文图片还受 3 MiB 上限约束，取两者中较小值。下载图片固定上限为 20 MiB |
 | `NOY_COMMENT_COOLDOWN_MS` | `25000` | 同一进程内两次成功评论之间的最小间隔，须为正数 |
 | `NOY_IMAGE_CACHE_DIR` | `~/.noyacg-mcp/images` | 下载图片的本地缓存目录 |
+| `NOY_IMAGE_CACHE_MAX_AGE_DAYS` | `7` | 图片缓存保留天数；启动时与下载后（限频）自动清理超过该天数的文件；`0` 或 `off` 关闭清理 |
 | `NOY_ALLOW_PASSWORD_LOGIN` | `false` | `true` 才注册 `noy_login`（见下方安全说明） |
 | `NOY_BASE_URL` / `NOY_BUCKET_URL` | 官方域名 | 指向自建 / 测试环境时用 |
 

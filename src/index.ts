@@ -9,6 +9,7 @@ import { registerResources } from "./resources.js";
 import { registerPrompts } from "./prompts.js";
 import { registerAuthTools } from "./tools/auth.js";
 import { applyStoredSession } from "./session.js";
+import { pruneImageCache } from "./image-cache.js";
 import { runCli } from "./cli.js";
 import { VERSION } from "./version.js";
 
@@ -34,6 +35,15 @@ const INSTRUCTIONS = [
 async function main(): Promise<void> {
   const cfg = loadConfig();
   const sessionSource = await applyStoredSession(cfg);
+  if (cfg.imageCacheMaxAgeDays > 0) {
+    const pruned = await pruneImageCache(cfg.imageCacheDir, cfg.imageCacheMaxAgeDays * 86_400_000).catch(() => null);
+    if (pruned && (pruned.removed > 0 || pruned.failed > 0)) {
+      console.error(
+        `[noyacg-mcp] 图片缓存清理：删除 ${pruned.removed} 个超过 ${cfg.imageCacheMaxAgeDays} 天的文件` +
+          (pruned.failed ? `，失败 ${pruned.failed} 个` : ""),
+      );
+    }
+  }
   const client = new NoyClient(cfg);
   const ctx: ToolContext = { client, cfg };
 
