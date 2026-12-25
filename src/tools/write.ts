@@ -575,7 +575,7 @@ export function registerWriteTools(server: McpServer, ctx: ToolContext): void {
       title: "删除帖子（自己的）",
       description:
         "删除**自己发的**帖子：POST /api/v3/remove_content(id, item=community)。\n" +
-        "⚠️ 删除后帖子详情返回 `status: not_found`、从列表消失，**不可恢复**（90 天过期机制之外的即时删除）。\n" +
+        "⚠️ 删除后帖子详情返回 `status: not_found`、从列表消失，**不可恢复**。\n" +
         "⚠️ 服务端不校验：不存在的 id / 重复删除都返回 ok，删除结果以回读详情为准。\n" +
         "⚠️ web 端没有删帖按钮（只有评论删除），此接口来自实测；对**他人**帖子的权限边界未测。\n" +
         "先确认这是你自己的帖子，必要时先 noy_read_post 看一眼内容。",

@@ -329,6 +329,15 @@ describe("新增工具集成（收藏 / 搜索 / 榜单 / 動畫 / 阅读 / 积�
     site.state.integral = 100;
   });
 
+  it("帖子列表与详情不再显示有效期 / 90 天 / 过期提示", async () => {
+    const list = await server.call("noy_list_posts");
+    assert.equal(list.isError, false, list.text);
+    assert.doesNotMatch(list.text, /有效期|展示期|90 ?天|过期/);
+    const read = await server.call("noy_read_post", { post_id: 78930 });
+    assert.equal(read.isError, false, read.text);
+    assert.doesNotMatch(read.text, /有效期|展示期|90 ?天|过期/);
+  });
+
   it("noy_download_image：下载后自动清理 7 天前的过期缓存", async () => {
     const cacheDir = join(workDir, "images");
     await mkdir(cacheDir, { recursive: true });

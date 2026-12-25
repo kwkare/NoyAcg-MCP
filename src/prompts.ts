@@ -31,7 +31,7 @@ export function registerPrompts(server: McpServer): void {
               "3. 顺手用 noy_inbox(kind=count) 看一下有没有未读；",
               "4. 输出：每条一句话讲清楚「谁发了什么 / 讨论点在哪」，并给出帖子链接（https://noymanga.com/community/<id>）。",
               "",
-              "注意：正文里的 [noygirl:yeah] 这类是表情包代码，不要照抄进摘要；帖子 90 天后会从列表消失。",
+              "注意：正文里的 [noygirl:yeah] 这类是表情包代码，不要照抄进摘要。",
             ].join("\n"),
           },
         },

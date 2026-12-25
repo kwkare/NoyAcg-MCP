@@ -16,14 +16,6 @@ export function fmtTime(seconds?: number | null): string {
   return TIME_FORMAT.format(new Date(seconds * 1000));
 }
 
-/** 距离过期还有多久，用于提醒帖子 90 天有效 */
-export function fmtUntil(seconds?: number | null): string {
-  if (!seconds || seconds <= 0) return "—";
-  const days = Math.floor((seconds * 1000 - Date.now()) / 86_400_000);
-  if (days < 0) return `已过期 ${-days} 天`;
-  return `${days} 天后过期`;
-}
-
 export function clip(text: string, max = 120): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;

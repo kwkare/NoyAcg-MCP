@@ -7,7 +7,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { NoyApiError } from "../errors.js";
 import { pruneImageCache, type PruneResult } from "../image-cache.js";
-import { clip, describeError, failText, fmtTime, fmtUntil, json, okText, run } from "../format.js";
+import { clip, describeError, failText, fmtTime, json, okText, run } from "../format.js";
 
 export interface ToolContext {
   client: NoyClient;
@@ -38,7 +38,6 @@ export function bookLine(book: Record<string, any>, index: number): string {
 }
 
 export function postLine(post: Record<string, any>, index: number): string {
-  const expired = typeof post.expired === "number" && post.expired * 1000 < Date.now();
   return [
     `${index}. #${post.id} 《${clip(String(post.title ?? ""), 40)}》`,
     `@${post.username}`,
@@ -46,7 +45,6 @@ export function postLine(post: Record<string, any>, index: number): string {
     `赞 ${post.like} / 回复 ${post.reply}`,
     post.is_like ? "已赞" : null,
     (post.image?.length ?? 0) > 0 ? `${post.image.length} 图` : null,
-    expired ? "⚠️ 已过 90 天展示期" : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -362,7 +360,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
               ? `\n${post.image.map((p: string) => client.bucketImageUrl(p) ?? p).join("\n")}` +
                 "\n⚠️ 图床有防盗链：直接抓这些 URL 会 403，要看图请用 noy_download_image 下载到本地"
               : ""),
-          `有效期：${fmtUntil(post.expired)}${post.edit ? ` · 最后编辑 ${fmtTime(post.edit)}` : ""}`,
+          ...(post.edit ? [`最后编辑：${fmtTime(post.edit)}`] : []),
           "",
           "正文：",
           String(post.content ?? "").trim() || "（空）",
