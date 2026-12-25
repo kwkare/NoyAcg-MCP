@@ -85,15 +85,28 @@ async function loadPlaywright(): Promise<any> {
   }
 }
 
-async function verifyCookie(baseUrl: string, cookie: string): Promise<{ uid?: number; username?: string } | null> {
+type CookieCheck =
+  | { state: "ok"; uid?: number; username?: string }
+  | { state: "invalid" }
+  | { state: "error"; message: string };
+
+/**
+ * 校验 cookie。
+ * - ok：会话有效
+ * - invalid：未登录 / cookie 已失效（站点返回 status=login）
+ * - error：站点接口异常（如 userinfo 临时返回 status=error、网络错误）。
+ *   不能据此判定 cookie 失效，登录流程应继续等待而不是报错退出或清除 cookie。
+ */
+async function verifyCookie(baseUrl: string, cookie: string): Promise<CookieCheck> {
   const client = new NoyClient(loadConfig({ NOY_BASE_URL: baseUrl, NOY_SESSION: cookie, NOY_TIMEOUT_MS: "10000" }));
   try {
     const payload = await client.userinfo();
-    if (payload.status !== "ok") return null;
-    return { uid: payload.userinfo?.Uid, username: payload.userinfo?.Username };
+    if (payload.status === "ok") return { state: "ok", uid: payload.userinfo?.Uid, username: payload.userinfo?.Username };
+    if (payload.status === "login") return { state: "invalid" };
+    return { state: "error", message: `userinfo 返回 status=${String(payload.status)}` };
   } catch (err) {
-    if (err instanceof NoyAuthError) return null;
-    throw err;
+    if (err instanceof NoyAuthError) return { state: "invalid" };
+    return { state: "error", message: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -113,9 +126,9 @@ async function readValidSession(
     .filter((c) => c.name === "NOY_SESSION" && c.value.length >= 40)
     .sort((a, b) => b.value.length - a.value.length)[0];
   if (!session) return null;
-  const account = await verifyCookie(baseUrl, session.value);
-  if (!account) return null;
-  return { cookie: session.value, ...account };
+  const check = await verifyCookie(baseUrl, session.value);
+  if (check.state !== "ok") return null;
+  return { cookie: session.value, uid: check.uid, username: check.username };
 }
 
 /**
@@ -247,6 +260,7 @@ function makeHandle(
 
       const deadline = Date.now() + timeoutMs;
       let invalidSeen = false;
+      let lastVerifyError: string | null = null;
 
       while (Date.now() < deadline) {
         let cookies: { name: string; value: string }[];
@@ -262,25 +276,35 @@ function makeHandle(
           .sort((a, b) => b.value.length - a.value.length)[0];
 
         if (session) {
-          const account = await verifyCookie(options.baseUrl, session.value);
-          if (account) {
+          const check = await verifyCookie(options.baseUrl, session.value);
+          if (check.state === "ok") {
             // 站点的登录 cookie 是 session cookie（没有 Max-Age），浏览器一关就丢。
             // 这里补一个 30 天有效期写回 profile，否则「下次自动复用」永远不成立。
             await persistCookie(context, session).catch(() => undefined);
-            return { cookie: session.value, ...account, channel, reused: false };
+            return { cookie: session.value, uid: check.uid, username: check.username, channel, reused: false };
           }
 
-          // 可能是上一任账号留下的失效 cookie：清掉再等用户登录
-          if (!invalidSeen) {
-            invalidSeen = true;
-            options.onStatus?.("检测到无效的旧 cookie，已清除，继续等待登录");
-            await context.clearCookies({ domain: new URL(options.baseUrl).hostname }).catch(() => undefined);
+          if (check.state === "invalid") {
+            // 可能是上一任账号留下的失效 cookie：清掉再等用户登录
+            if (!invalidSeen) {
+              invalidSeen = true;
+              options.onStatus?.("检测到无效的旧 cookie，已清除，继续等待登录");
+              await context.clearCookies({ domain: new URL(options.baseUrl).hostname }).catch(() => undefined);
+            }
+          } else {
+            // 站点校验接口临时异常：不能当成 cookie 失效并清除，也不要退出登录流程，
+            // 继续轮询等待站点恢复（例如 userinfo 偶发 status=error）。
+            lastVerifyError = check.message;
           }
         }
         await sleep(options.pollMs ?? 1000);
       }
 
-      throw new NoyError(`等待登录超时（${Math.round(timeoutMs / 1000)} 秒）：还没检测到有效的 NOY_SESSION。`);
+      throw new NoyError(
+        lastVerifyError
+          ? `等待登录超时（${Math.round(timeoutMs / 1000)} 秒）：站点校验接口异常，无法确认登录态（${lastVerifyError}）。`
+          : `等待登录超时（${Math.round(timeoutMs / 1000)} 秒）：还没检测到有效的 NOY_SESSION。`,
+      );
     },
     async close() {
       if (closed) return;

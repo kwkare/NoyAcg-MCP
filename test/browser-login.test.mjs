@@ -15,7 +15,8 @@ const VALID_COOKIE = "s".repeat(120);
  * - /fake-login  登录动作，种 NOY_SESSION
  * - /api/v3/userinfo  校验 cookie
  */
-async function startMockLoginSite({ autoLogin, persistentCookie = true }) {
+async function startMockLoginSite({ autoLogin, persistentCookie = true, userinfoErrors = 0 }) {
+  let remainingUserinfoErrors = userinfoErrors;
   const server = createServer((req, res) => {
     const url = new URL(req.url, "http://mock");
 
@@ -30,6 +31,12 @@ async function startMockLoginSite({ autoLogin, persistentCookie = true }) {
     }
 
     if (url.pathname === "/api/v3/userinfo") {
+      if (remainingUserinfoErrors > 0) {
+        remainingUserinfoErrors -= 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ status: "error" }));
+        return;
+      }
       const cookie = req.headers.cookie ?? "";
       const ok = cookie.includes(`NOY_SESSION=${VALID_COOKIE}`);
       res.writeHead(200, { "content-type": "application/json" });
@@ -112,6 +119,50 @@ describe("浏览器登录（headless Chrome）", () => {
       assert.equal(result.username, "测试用户");
     } finally {
       await handle.close();
+    }
+  });
+
+  it("登录后 userinfo 临时返回 status=error 时继续等待，恢复后成功", async (t) => {
+    if (!available) return t.skip(`本机没有可用浏览器：${skipReason}`);
+    const site = await startMockLoginSite({ autoLogin: true, userinfoErrors: 2 });
+    const handle = await openLoginBrowser({
+      baseUrl: site.base,
+      profileDir: join(dir, "userinfo-flaky"),
+      headless: true,
+      pollMs: 200,
+    });
+    try {
+      // 旧逻辑会把 status=error 直接抛出，导致登录流程中断；修复后应继续轮询并成功
+      const result = await handle.wait(20_000);
+      assert.equal(result.cookie, VALID_COOKIE);
+      assert.equal(result.uid, 38354);
+      assert.equal(result.username, "测试用户");
+    } finally {
+      await handle.close();
+      site.server.close();
+    }
+  });
+
+  it("探测到旧 cookie 但站点校验异常时，不抛错而是改为打开登录窗口", async (t) => {
+    if (!available) return t.skip(`本机没有可用浏览器：${skipReason}`);
+    const site = await startMockLoginSite({ autoLogin: false, userinfoErrors: 10_000 });
+    let handle;
+    try {
+      handle = await openLoginBrowser({
+        baseUrl: site.base,
+        profileDir: join(dir, "auto"), // 前面的用例已在该 profile 里持久化了 NOY_SESSION
+        headless: false,
+        pollMs: 200,
+      });
+    } catch (err) {
+      site.server.close();
+      return t.skip(`无图形环境，跳过有头探测测试：${err instanceof Error ? err.message.split("\n")[0] : err}`);
+    }
+    try {
+      assert.equal(handle.reused, false, "userinfo 异常时不能判定为复用，应继续打开登录窗口");
+    } finally {
+      await handle.close();
+      site.server.close();
     }
   });
 
